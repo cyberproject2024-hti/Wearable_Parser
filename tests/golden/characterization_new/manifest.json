@@ -1,0 +1,58 @@
+{
+  "scenarios": {
+    "fitbit_demo": {
+      "findings": 0,
+      "overall_status": "HUMAN_METRICS_AVAILABLE",
+      "pdf_page_count": 3,
+      "report_figures": [
+        "report_daily_steps",
+        "report_step_timeline",
+        "state_map"
+      ],
+      "report_sections": 6,
+      "samples": 45300
+    },
+    "heart_rate_and_steps": {
+      "findings": 0,
+      "overall_status": "HUMAN_METRICS_AVAILABLE",
+      "pdf_page_count": 4,
+      "report_figures": [
+        "report_hr_timeline",
+        "report_daily_hr",
+        "report_hourly_hr",
+        "report_daily_steps",
+        "report_step_timeline",
+        "state_map"
+      ],
+      "report_sections": 6,
+      "samples": 14400
+    },
+    "heart_rate_only": {
+      "findings": 0,
+      "overall_status": "HUMAN_METRICS_AVAILABLE",
+      "pdf_page_count": 3,
+      "report_figures": [
+        "report_hr_timeline",
+        "report_daily_hr",
+        "report_hourly_hr",
+        "state_map"
+      ],
+      "report_sections": 6,
+      "samples": 7200
+    },
+    "steps_only": {
+      "findings": 0,
+      "overall_status": "HUMAN_METRICS_AVAILABLE",
+      "pdf_page_count": 3,
+      "report_figures": [
+        "report_daily_steps",
+        "report_step_timeline",
+        "state_map"
+      ],
+      "report_sections": 6,
+      "samples": 7200
+    }
+  },
+  "snapshot": "pre-desktop-migration",
+  "timezone": "UTC"
+}

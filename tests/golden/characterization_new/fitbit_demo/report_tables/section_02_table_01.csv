@@ -1,0 +1,9 @@
+Parameter,Value
+Timezone,UTC
+Scope window,Whole recovered archive
+Plausibility limits,heart_rate: 25–230 bpm; steps: 0–1000 steps per interval; steps_daily: 0–100000 steps/day; spo2: 0–100 %; sleep_duration: 0–24 hours
+Dedupe rule,"Same ts, metric, value, device and participant identifier"
+Outlier rule,|0.6745 × (x − median) / MAD| > 4
+Gap threshold,"max(30 minutes, 3× median interval)"
+Granularity (Steps (interval records)),weekly
+Tool version,0.4.0

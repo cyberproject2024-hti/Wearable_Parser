@@ -1,0 +1,55 @@
+[
+  {
+    "figures": [],
+    "paragraphs": [],
+    "subtitle": "Report timezone: UTC. Categories and timestamps below come from successfully normalized records.",
+    "tables": [
+      {
+        "caption": "Input and parsing summary",
+        "csv": "report_tables/section_01_table_01.csv"
+      }
+    ],
+    "title": "Evidence overview"
+  },
+  {
+    "figures": [],
+    "paragraphs": [],
+    "subtitle": "Statistics describe normalized observations. Per-date step values do not establish complete-day coverage; conflicting aggregates are excluded.",
+    "tables": [
+      {
+        "caption": "Recovered human metrics",
+        "csv": "report_tables/section_02_table_01.csv"
+      },
+      {
+        "caption": "Daily recorded step values",
+        "csv": "report_tables/section_02_table_02.csv"
+      }
+    ],
+    "title": "Recovered metrics"
+  },
+  {
+    "figures": [
+      {
+        "caption": "Recorded step values grouped by date; full-day coverage is not established.",
+        "name": "report_daily_steps"
+      },
+      {
+        "caption": "Step values aggregated by recorded hour; unobserved hours are not plotted as zero.",
+        "name": "report_step_timeline"
+      }
+    ],
+    "paragraphs": [],
+    "subtitle": "Charts are generated only where the recovered records support them.",
+    "tables": [],
+    "title": "Visual analysis"
+  },
+  {
+    "figures": [],
+    "paragraphs": [
+      "Highest per-date recorded step value: 10800 steps on 2026-01-01 (Sum of interval records); complete-day coverage is not established."
+    ],
+    "subtitle": "Direct observations and explicitly identified statistical results; no behavioural or medical conclusions are drawn.",
+    "tables": [],
+    "title": "Notable observations"
+  }
+]

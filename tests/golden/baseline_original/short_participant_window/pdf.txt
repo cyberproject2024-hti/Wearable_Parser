@@ -1,0 +1,41 @@
+FOR AUTHORISED OFFICIAL USE ONLY GOLDEN-SHORT · page 1
+Smartwatch Evidence Analysis Report
+GOLDEN-SHORT · tool v0.4.0 · generated 2026-12-09 06:49 UTC
+Conclusion: INSUFFICIENT DATA
+46 samples in the selected window for user-designated participant ID research-subject-17, but they are too sparse for
+behavioural conclusions.
+1 Evidence overview
+Report timezone: UTC. Categories and timestamps below come from successfully normalized records.
+Scoped analysis: user-supplied participant ID research-subject-17; inclusive timestamp range 2024-01-01 08:00:00 through
+2024-01-01 08:45:00 (UTC). Statistics, observations, and visualisations use only recovered records in this range.
+Untimestamped source-level metadata is retained as evidence context and is not attributed to this window.
+Input and parsing summary
+Input file Extensio
+n
+Detected
+format
+File size
+(bytes)
+Recovered
+categories
+Valid
+records
+Available timestamp range Parsing
+status
+short.csv .csv csv 1389 Heart rate 46 2024-01-01 08:00 – 2024-01-01
+08:45
+DATA EXTR
+ACTED
+2 Recovered metrics
+Statistics describe normalized observations. Per-date step values do not establish complete-day coverage; conflicting aggregates are
+excluded.
+Recovered human metrics
+Metric Valid records Mean Median Minimum Maximum Unit
+Heart rate 46 71.96 72.0 70.0 74.0 bpm
+3 Visual analysis
+Charts are generated only where the recovered records support them.
+Heart-rate observations over time; points show recovered samples without interpolation.
+4 Notable observations
+Direct observations and explicitly identified statistical results; no behavioural or medical conclusions are drawn.
+FOR AUTHORISED OFFICIAL USE ONLY GOLDEN-SHORT · page 2
+Highest recorded heart rate: 74 bpm at 2024-01-01 08:04 (UTC).

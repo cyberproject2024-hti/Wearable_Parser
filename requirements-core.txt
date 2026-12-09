@@ -1,0 +1,7 @@
+-c constraints.txt
+pandas
+openpyxl
+numpy
+matplotlib
+reportlab
+tzdata

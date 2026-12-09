@@ -1,0 +1,94 @@
+[
+  {
+    "figures": [],
+    "paragraphs": [],
+    "subtitle": "Report timezone: UTC. Categories and timestamps below come from successfully normalized records.",
+    "tables": [
+      {
+        "caption": "Input and parsing summary",
+        "csv": "report_tables/section_01_table_01.csv"
+      }
+    ],
+    "title": "Evidence overview"
+  },
+  {
+    "figures": [],
+    "paragraphs": [],
+    "subtitle": "Configured values and thresholds used for this run.",
+    "tables": [
+      {
+        "caption": "Analysis parameters",
+        "csv": "report_tables/section_02_table_01.csv"
+      }
+    ],
+    "title": "Analysis parameters"
+  },
+  {
+    "figures": [],
+    "paragraphs": [],
+    "subtitle": "Statistics describe normalized observations. Per-date step values do not establish complete-day coverage; conflicting aggregates are excluded.",
+    "tables": [
+      {
+        "caption": "Recovered human metrics",
+        "csv": "report_tables/section_03_table_01.csv"
+      },
+      {
+        "caption": "Daily recorded step values",
+        "csv": "report_tables/section_03_table_02.csv"
+      }
+    ],
+    "title": "Recovered metrics"
+  },
+  {
+    "figures": [
+      {
+        "caption": "X axis: local date and time (UTC). Y axis: heart rate (bpm). One connected segment and its small markers represent recorded heart-rate samples; n=7200, median sampling interval 1.0 minute(s), granularity: daily. No gaps longer than 2.5\u00d7 the median interval (2.5 minute(s)) were detected; the median line and IQR band use the same recorded samples.",
+        "name": "report_hr_timeline"
+      },
+      {
+        "caption": "X axis: local date (UTC). Y axis: mean heart rate (bpm). One point represents the mean of n=7200 recorded heart-rate samples on that date; granularity: daily. Dates with no recorded samples leave gaps.",
+        "name": "report_daily_hr"
+      },
+      {
+        "caption": "X axis: hour of day (UTC). Y axis: mean heart rate (bpm). One bar represents the mean of n=7200 recorded heart-rate samples in that hour; granularity: daily. Hours with no recorded samples are left as gaps.",
+        "name": "report_hourly_hr"
+      },
+      {
+        "caption": "X axis: local date (UTC). Y axis: recorded step values (steps). One bar represents one date's recorded sum/value for n=5 date row(s); granularity: daily. Full-day coverage is not established.",
+        "name": "report_daily_steps"
+      },
+      {
+        "caption": "X axis: local date and time (UTC). Y axis: recorded step values (steps). One bar represents n=120 hourly recorded step total(s); granularity: daily. Unobserved hours are left as gaps and are not treated as zero.",
+        "name": "report_step_timeline"
+      },
+      {
+        "caption": "X axis: hour of day (UTC). Y axis: date (local calendar date). One cell represents observed metric availability for n=5 date row(s); granularity: hourly. White cells indicate no observed heart-rate or step record and are left as gaps.",
+        "name": "state_map"
+      }
+    ],
+    "paragraphs": [],
+    "subtitle": "Charts are generated only where the recovered records support them.",
+    "tables": [],
+    "title": "Visual analysis"
+  },
+  {
+    "figures": [],
+    "paragraphs": [
+      "Highest recorded heart rate: 78 bpm at 2026-01-01 07:00 (UTC).",
+      "Highest per-date recorded step value: 10800 steps on 2026-01-01 (Sum of interval records); complete-day coverage is not established."
+    ],
+    "subtitle": "Direct observations and explicitly identified statistical results; no behavioural or medical conclusions are drawn.",
+    "tables": [],
+    "title": "Notable observations"
+  },
+  {
+    "figures": [],
+    "paragraphs": [
+      "Optical sensors: Optical heart-rate and SpO2 measurements are sensor estimates and may degrade with motion, fit, skin contact or device conditions.",
+      "Clocks: Device clocks may drift. Timestamps are interpreted from the supplied evidence and displayed in the selected report timezone."
+    ],
+    "subtitle": "Limitations relevant to metrics present in this report.",
+    "tables": [],
+    "title": "Method notes"
+  }
+]

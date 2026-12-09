@@ -1,0 +1,42 @@
+{
+  "determinations": [
+    {
+      "artifact": "heart_rate_only.csv",
+      "cannot_conclude": [
+        "Column meaning was inferred from header names"
+      ],
+      "confidence": 0.6,
+      "headline": "CSV columns mapped heuristically: 7200 samples",
+      "kind": "csv",
+      "next_steps": [],
+      "samples": 7200,
+      "status": "DATA_EXTRACTED",
+      "why": [
+        "type signature: csv",
+        "entropy 3.6 bits/byte; 0% of blocks >7.5",
+        "size 172822 bytes"
+      ]
+    }
+  ],
+  "errors": [],
+  "notes": [],
+  "overall": {
+    "detail": "Behavioural statements below carry a basis and confidence; items marked 'not assessed' were NOT concluded.",
+    "headline": "Human-related metrics recovered: heart_rate (7,200 samples, 5 day(s))",
+    "status": "HUMAN_METRICS_AVAILABLE"
+  },
+  "sanity": {
+    "duplicate_samples_removed": 0,
+    "implausible_samples_removed": 0
+  },
+  "toollog": [],
+  "tools": {
+    "7z": null,
+    "binwalk": null,
+    "editcap": null,
+    "exiftool": null,
+    "file": null,
+    "strings": null,
+    "unblob": null
+  }
+}

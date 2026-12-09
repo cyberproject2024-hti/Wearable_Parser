@@ -1,0 +1,68 @@
+FOR AUTHORISED OFFICIAL USE ONLY GOLDEN-RICH · page 1
+Smartwatch Evidence Analysis Report
+GOLDEN-RICH · tool v0.4.0 · generated 2026-12-09 06:49 UTC
+Conclusion: HUMAN METRICS AVAILABLE
+Human-related metrics recovered: heart_rate, steps (8 samples, 2 day(s))
+1 Evidence overview
+Report timezone: UTC. Categories and timestamps below come from successfully normalized records.
+Input and parsing summary
+Input file Extensi
+on
+Detected
+format
+File size
+(bytes)
+Recovered categories Valid
+records
+Available timestamp range Parsing
+status
+combined
+.csv
+.csv csv 140 Heart rate, Steps (interval
+records)
+8 2024-01-01 08:00 –
+2024-01-02 09:00
+DATA EXT
+RACTED
+2 Recovered metrics
+Statistics describe normalized observations. Per-date step values do not establish complete-day coverage; conflicting aggregates are
+excluded.
+Recovered human metrics
+Metric Valid
+records
+Mean Median Minimum Maximum Unit Recorded
+total
+Days with
+records
+Heart rate 4 76.0 76.0 70.0 82.0 bpm – –
+Steps (interval records) 4 25.0 25.0 10.0 40.0 steps 100.0 2.0
+Daily recorded step values
+Date Recorded steps Aggregation basis
+2024-01-01 30.0 Sum of interval records
+2024-01-02 70.0 Sum of interval records
+3 Visual analysis
+Charts are generated only where the recovered records support them.
+Heart-rate observations over time; points show recovered samples without interpolation.
+FOR AUTHORISED OFFICIAL USE ONLY GOLDEN-RICH · page 2
+Mean heart rate by date with recorded observations.
+Mean heart rate grouped by local hour of day.
+Recorded step values grouped by date; full-day coverage is not established.
+FOR AUTHORISED OFFICIAL USE ONLY GOLDEN-RICH · page 3
+Step values aggregated by recorded hour; unobserved hours are not plotted as zero.
+4 Notable observations
+Direct observations and explicitly identified statistical results; no behavioural or medical conclusions are drawn.
+Highest recorded heart rate: 82 bpm at 2024-01-02 09:00 (UTC).
+Highest per-date recorded step value: 70 steps on 2024-01-02 (Sum of interval records); complete-day coverage is not
+established.
+5 Data quality and limitations
+Only issues observed in this evidence or processing run are listed.
+Observed issues and handling
+Issue Evidence Handling
+Recording gaps in heart rate data 1 interval(s) exceeded 180 minutes; longest was 23.0
+hours.
+Charts show recorded observations only; gaps are
+not interpolated.
+Recording gaps in steps data 1 interval(s) exceeded 180 minutes; longest was 23.0
+hours.
+Charts show recorded observations only; gaps are
+not interpolated.

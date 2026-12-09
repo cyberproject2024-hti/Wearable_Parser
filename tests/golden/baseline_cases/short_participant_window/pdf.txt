@@ -1,0 +1,61 @@
+FOR AUTHORISED OFFICIAL USE ONLY GOLDEN-SHORT · page 1
+Smartwatch Evidence Analysis Report
+GOLDEN-SHORT · tool v0.4.0 · generated 2026-12-09 07:09 UTC
+Conclusion: INSUFFICIENT DATA
+46 sample(s) in the selected window for user-designated participant ID P-1 across 45.0 minute(s) with median interval 1.0
+minute(s) and 1 metric(s). The window is too short for trend or behavioural conclusions.
+1 Evidence overview
+Report timezone: UTC. Categories and timestamps below come from successfully normalized records.
+Scoped analysis: user-designated participant ID P-1; inclusive timestamp range 2024-01-01 08:00:00 through 2024-01-01
+08:45:00 (UTC). Statistics, observations, and visualisations use only recovered records in this range. Untimestamped
+source-level metadata is retained as evidence context and is not attributed to this window.
+Input and parsing summary
+Input file Extension Detected
+format
+File size (bytes) Recovered
+categories
+Valid
+records
+Available timestamp
+range
+Parsing
+status
+short.csv .csv csv 1389 Heart rate 46 2024-01-01 08:00 –
+2024-01-01 08:45
+DATA
+EXTRACTED
+2 Analysis parameters
+Configured values and thresholds used for this run.
+Analysis parameters
+Parameter Value
+Timezone UTC
+Scope window 2024-01-01 08:00:00 through 2024-01-01 08:45:00 (UTC)
+Plausibility limits heart_rate: 25–230 bpm; steps: 0–1000 steps per interval; steps_daily: 0–100000
+steps/day; spo2: 0–100 %; sleep_duration: 0–24 hours
+Dedupe rule Same ts, metric, value, device and participant identifier
+Outlier rule |0.6745 × (x − median) / MAD| > 4
+Gap threshold max(30 minutes, 3× median interval)
+Granularity (Heart rate) raw samples
+Tool version 0.4.0
+3 Recovered metrics
+Statistics describe normalized observations.
+Recovered human metrics
+Metric Valid records Mean Median Minimum Maximum Unit
+Heart rate 46 71.96 72.0 70.0 74.0 bpm
+4 Visual analysis
+Charts are generated only where the recovered records support them.
+FOR AUTHORISED OFFICIAL USE ONLY GOLDEN-SHORT · page 2
+X axis: local date and time (UTC). Y axis: heart rate (bpm). One connected segment and its small markers represent recorded heart-rate
+samples; n=46, median sampling interval 1.0 minute(s), granularity: raw samples. No gaps longer than 2.5× the median interval (2.5
+minute(s)) were detected; the median line and IQR band use the same recorded samples.
+X axis: hour of day (UTC). Y axis: date (local calendar date). One cell represents observed metric availability for n=1 date row(s); granularity:
+hourly. White cells indicate no observed heart-rate or step record and are left as gaps.
+5 Notable observations
+Direct observations and explicitly identified statistical results; no behavioural or medical conclusions are drawn.
+Highest recorded heart rate: 74 bpm at 2024-01-01 08:04 (UTC).
+6 Method notes
+Limitations relevant to metrics present in this report.
+Optical sensors: Optical heart-rate and SpO2 measurements are sensor estimates and may degrade with motion, fit, skin
+contact or device conditions.
+Clocks: Device clocks may drift. Timestamps are interpreted from the supplied evidence and displayed in the selected report
+timezone.

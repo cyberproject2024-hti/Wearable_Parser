@@ -1,0 +1,2 @@
+Input file,Extension,Detected format,File size (bytes),Recovered categories,Valid records,Available timestamp range,Parsing status
+heart_rate_and_steps.csv,.csv,csv,190828,"Heart rate, Steps (interval records)",14400,2026-01-01 00:00 – 2026-01-05 23:59,DATA EXTRACTED

@@ -1,0 +1,4 @@
+-c constraints.txt
+-r requirements-core.txt
+PySide6
+pyinstaller

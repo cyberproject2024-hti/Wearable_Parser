@@ -1,0 +1,96 @@
+FOR AUTHORISED OFFICIAL USE ONLY GOLDEN-RICH · page 1
+Smartwatch Evidence Analysis Report
+GOLDEN-RICH · tool v0.4.0 · generated 2026-12-09 07:09 UTC
+Conclusion: HUMAN METRICS AVAILABLE
+Human-related metrics recovered: heart_rate, steps (8 samples, 2 metric(s), median interval 60.0 minute(s), 25.0 hour(s)
+span).
+1 Evidence overview
+Report timezone: UTC. Categories and timestamps below come from successfully normalized records.
+Input and parsing summary
+Input file Extension Detected
+format
+File size (bytes) Recovered
+categories
+Valid
+records
+Available timestamp
+range
+Parsing
+status
+combined.c
+sv
+.csv csv 140 Heart rate, Steps
+(interval records)
+8 2024-01-01 08:00 –
+2024-01-02 09:00
+DATA
+EXTRACTED
+2 Analysis parameters
+Configured values and thresholds used for this run.
+Analysis parameters
+Parameter Value
+Timezone UTC
+Scope window Whole recovered archive
+Plausibility limits heart_rate: 25–230 bpm; steps: 0–1000 steps per interval; steps_daily: 0–100000
+steps/day; spo2: 0–100 %; sleep_duration: 0–24 hours
+Dedupe rule Same ts, metric, value, device and participant identifier
+Outlier rule |0.6745 × (x − median) / MAD| > 4
+Gap threshold max(30 minutes, 3× median interval)
+Granularity (Heart rate) hourly
+Granularity (Steps (interval records)) hourly
+Tool version 0.4.0
+3 Recovered metrics
+Statistics describe normalized observations. Per-date step values do not establish complete-day coverage; conflicting aggregates are
+excluded.
+Recovered human metrics
+Metric Valid records Mean Median Minimum Maximum Unit Recorded total Days with records
+Heart rate 4 76.0 76.0 70.0 82.0 bpm – –
+Steps
+(interval
+records)
+4 25.0 25.0 10.0 40.0 steps 100.0 2.0
+Daily recorded step values
+Date Recorded steps Aggregation basis
+2024-01-01 30.0 Sum of interval records
+2024-01-02 70.0 Sum of interval records
+FOR AUTHORISED OFFICIAL USE ONLY GOLDEN-RICH · page 2
+4 Visual analysis
+Charts are generated only where the recovered records support them.
+X axis: local date and time (UTC). Y axis: heart rate (bpm). One connected segment and its small markers represent recorded heart-rate
+samples; n=4, median sampling interval 60.0 minute(s), granularity: hourly. 1 gap(s) longer than 2.5× the median interval (150.0 minute(s))
+remain as breaks; the median line and IQR band use the same recorded samples.
+X axis: local date (UTC). Y axis: mean heart rate (bpm). One point represents the mean of n=4 recorded heart-rate samples on that date;
+granularity: hourly. Dates with no recorded samples leave gaps.
+X axis: hour of day (UTC). Y axis: mean heart rate (bpm). One bar represents the mean of n=4 recorded heart-rate samples in that hour;
+granularity: hourly. Hours with no recorded samples are left as gaps.
+FOR AUTHORISED OFFICIAL USE ONLY GOLDEN-RICH · page 3
+X axis: local date (UTC). Y axis: recorded step values (steps). One bar represents one date's recorded sum/value for n=2 date row(s);
+granularity: hourly. Full-day coverage is not established.
+X axis: local date and time (UTC). Y axis: recorded step values (steps). One bar represents n=4 hourly recorded step total(s); granularity:
+hourly. Unobserved hours are left as gaps and are not treated as zero.
+X axis: hour of day (UTC). Y axis: date (local calendar date). One cell represents observed metric availability for n=2 date row(s); granularity:
+hourly. White cells indicate no observed heart-rate or step record and are left as gaps.
+5 Notable observations
+Direct observations and explicitly identified statistical results; no behavioural or medical conclusions are drawn.
+FOR AUTHORISED OFFICIAL USE ONLY GOLDEN-RICH · page 4
+Highest recorded heart rate: 82 bpm at 2024-01-02 09:00 (UTC).
+Highest per-date recorded step value: 70 steps on 2024-01-02 (Sum of interval records); complete-day coverage is not
+established.
+6 Method notes
+Limitations relevant to metrics present in this report.
+Optical sensors: Optical heart-rate and SpO2 measurements are sensor estimates and may degrade with motion, fit, skin
+contact or device conditions.
+Clocks: Device clocks may drift. Timestamps are interpreted from the supplied evidence and displayed in the selected report
+timezone.
+7 Data quality and limitations
+Only issues observed in this evidence or processing run are listed.
+Observed issues and handling
+Issue Evidence Handling
+Recording gaps in heart rate data 1 interval(s) exceeded 180 minutes; longest
+was 23.0 hours.
+Charts show recorded observations only; gaps are not
+interpolated.
+Recording gaps in steps data 1 interval(s) exceeded 180 minutes; longest
+was 23.0 hours.
+Charts show recorded observations only; gaps are not
+interpolated.

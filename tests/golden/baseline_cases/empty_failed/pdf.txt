@@ -1,0 +1,36 @@
+FOR AUTHORISED OFFICIAL USE ONLY GOLDEN-EMPTY · page 1
+Smartwatch Evidence Analysis Report
+GOLDEN-EMPTY · tool v0.4.0 · generated 2026-12-09 07:09 UTC
+Conclusion: NO HUMAN METRICS
+No human-related metrics could be produced - corrupt or empty
+1 Evidence overview
+Report timezone: UTC. Categories and timestamps below come from successfully normalized records.
+Input and parsing summary
+Input file Extension Detected
+format
+File size (bytes) Recovered
+categories
+Valid
+records
+Available timestamp
+range
+Parsing
+status
+empty.csv .csv empty 0 None 0 Not recovered CORRUPT
+2 Analysis parameters
+Configured values and thresholds used for this run.
+Analysis parameters
+Parameter Value
+Timezone UTC
+Scope window Whole recovered archive
+Plausibility limits heart_rate: 25–230 bpm; steps: 0–1000 steps per interval; steps_daily: 0–100000
+steps/day; spo2: 0–100 %; sleep_duration: 0–24 hours
+Dedupe rule Same ts, metric, value, device and participant identifier
+Outlier rule |0.6745 × (x − median) / MAD| > 4
+Gap threshold max(30 minutes, 3× median interval)
+Tool version 0.4.0
+3 Data quality and limitations
+Only issues observed in this evidence or processing run are listed.
+Observed issues and handling
+Issue Evidence Handling
+empty.csv: CORRUPT File is empty Nothing can be concluded

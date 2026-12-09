@@ -1,0 +1,521 @@
+===== multi_metric: extracted PDF text =====
+--- baseline_original/multi_metric/pdf.txt
++++ baseline_cases/multi_metric/pdf.txt
+@@ -6,7 +6,9 @@
+
+ Conclusion: HUMAN METRICS AVAILABLE
+
+-Human-related metrics recovered: heart_rate, steps (8 samples, 2 day(s))
++Human-related metrics recovered: heart_rate, steps (8 samples, 2 metric(s), median interval 60.0 minute(s), 25.0 hour(s)
++
++span).
+
+ 1 Evidence overview
+
+@@ -14,43 +16,71 @@
+
+ Input and parsing summary
+
+-Input file Extensi
+-
+-on
+-
+-Detected
++Input file Extension Detected
+
+ format
+
+-File size
++File size (bytes) Recovered
+
+-(bytes)
++categories
+
+-Recovered categories Valid
++Valid
+
+ records
+
+-Available timestamp range Parsing
++Available timestamp
++
++range
++
++Parsing
+
+ status
+
+-combined
++combined.c
+
+-.csv
++sv
+
+-.csv csv 140 Heart rate, Steps (interval
++.csv csv 140 Heart rate, Steps
+
+-records)
++(interval records)
+
+ 8 2024-01-01 08:00 –
+
+ 2024-01-02 09:00
+
+-DATA EXT
++DATA
+
+-RACTED
++EXTRACTED
+
+-2 Recovered metrics
++2 Analysis parameters
++
++Configured values and thresholds used for this run.
++
++Analysis parameters
++
++Parameter Value
++
++Timezone UTC
++
++Scope window Whole recovered archive
++
++Plausibility limits heart_rate: 25–230 bpm; steps: 0–1000 steps per interval; steps_daily: 0–100000
++
++steps/day; spo2: 0–100 %; sleep_duration: 0–24 hours
++
++Dedupe rule Same ts, metric, value, device and participant identifier
++
++Outlier rule |0.6745 × (x − median) / MAD| > 4
++
++Gap threshold max(30 minutes, 3× median interval)
++
++Granularity (Heart rate) hourly
++
++Granularity (Steps (interval records)) hourly
++
++Tool version 0.4.0
++
++3 Recovered metrics
+
+ Statistics describe normalized observations. Per-date step values do not establish complete-day coverage; conflicting aggregates are
+
+@@ -58,21 +88,17 @@
+
+ Recovered human metrics
+
+-Metric Valid
+-
+-records
+-
+-Mean Median Minimum Maximum Unit Recorded
+-
+-total
+-
+-Days with
+-
+-records
++Metric Valid records Mean Median Minimum Maximum Unit Recorded total Days with records
+
+ Heart rate 4 76.0 76.0 70.0 82.0 bpm – –
+
+-Steps (interval records) 4 25.0 25.0 10.0 40.0 steps 100.0 2.0
++Steps
++
++(interval
++
++records)
++
++4 25.0 25.0 10.0 40.0 steps 100.0 2.0
+
+ Daily recorded step values
+
+@@ -81,26 +107,43 @@
+ 2024-01-01 30.0 Sum of interval records
+
+ 2024-01-02 70.0 Sum of interval records
++FOR AUTHORISED OFFICIAL USE ONLY [CASE_ID] · page 2
+
+-3 Visual analysis
++4 Visual analysis
+
+ Charts are generated only where the recovered records support them.
+
+-Heart-rate observations over time; points show recovered samples without interpolation.
+-FOR AUTHORISED OFFICIAL USE ONLY [CASE_ID] · page 2
++X axis: local date and time (UTC). Y axis: heart rate (bpm). One connected segment and its small markers represent recorded heart-rate
+
+-Mean heart rate by date with recorded observations.
++samples; n=4, median sampling interval 60.0 minute(s), granularity: hourly. 1 gap(s) longer than 2.5× the median interval (150.0 minute(s))
+
+-Mean heart rate grouped by local hour of day.
++remain as breaks; the median line and IQR band use the same recorded samples.
+
+-Recorded step values grouped by date; full-day coverage is not established.
++X axis: local date (UTC). Y axis: mean heart rate (bpm). One point represents the mean of n=4 recorded heart-rate samples on that date;
++
++granularity: hourly. Dates with no recorded samples leave gaps.
++
++X axis: hour of day (UTC). Y axis: mean heart rate (bpm). One bar represents the mean of n=4 recorded heart-rate samples in that hour;
++
++granularity: hourly. Hours with no recorded samples are left as gaps.
+ FOR AUTHORISED OFFICIAL USE ONLY [CASE_ID] · page 3
+
+-Step values aggregated by recorded hour; unobserved hours are not plotted as zero.
++X axis: local date (UTC). Y axis: recorded step values (steps). One bar represents one date's recorded sum/value for n=2 date row(s);
+
+-4 Notable observations
++granularity: hourly. Full-day coverage is not established.
++
++X axis: local date and time (UTC). Y axis: recorded step values (steps). One bar represents n=4 hourly recorded step total(s); granularity:
++
++hourly. Unobserved hours are left as gaps and are not treated as zero.
++
++X axis: hour of day (UTC). Y axis: date (local calendar date). One cell represents observed metric availability for n=2 date row(s); granularity:
++
++hourly. White cells indicate no observed heart-rate or step record and are left as gaps.
++
++5 Notable observations
+
+ Direct observations and explicitly identified statistical results; no behavioural or medical conclusions are drawn.
++FOR AUTHORISED OFFICIAL USE ONLY [CASE_ID] · page 4
+
+ Highest recorded heart rate: 82 bpm at 2024-01-02 09:00 (UTC).
+
+@@ -108,7 +151,19 @@
+
+ established.
+
+-5 Data quality and limitations
++6 Method notes
++
++Limitations relevant to metrics present in this report.
++
++Optical sensors: Optical heart-rate and SpO2 measurements are sensor estimates and may degrade with motion, fit, skin
++
++contact or device conditions.
++
++Clocks: Device clocks may drift. Timestamps are interpreted from the supplied evidence and displayed in the selected report
++
++timezone.
++
++7 Data quality and limitations
+
+ Only issues observed in this evidence or processing run are listed.
+
+@@ -116,18 +171,18 @@
+
+ Issue Evidence Handling
+
+-Recording gaps in heart rate data 1 interval(s) exceeded 180 minutes; longest was 23.0
++Recording gaps in heart rate data 1 interval(s) exceeded 180 minutes; longest
+
+-hours.
++was 23.0 hours.
+
+-Charts show recorded observations only; gaps are
++Charts show recorded observations only; gaps are not
+
+-not interpolated.
++interpolated.
+
+-Recording gaps in steps data 1 interval(s) exceeded 180 minutes; longest was 23.0
++Recording gaps in steps data 1 interval(s) exceeded 180 minutes; longest
+
+-hours.
++was 23.0 hours.
+
+-Charts show recorded observations only; gaps are
++Charts show recorded observations only; gaps are not
+
+-not interpolated.
++interpolated.
+===== multi_metric: HTML =====
+--- baseline_original/multi_metric/report.html
++++ baseline_cases/multi_metric/report.html
+@@ -48,29 +48,38 @@
+     </style></head><body><main class="page">
+ <header class="banner"><h1>Smartwatch Evidence Analysis Report</h1>
+ <div class="meta">[CASE_BANNER]</div></header>
+-<div class="conclusion success"><strong>Conclusion · HUMAN METRICS AVAILABLE</strong>Human-related metrics recovered: heart_rate, steps (8 samples, 2 day(s))</div>
++<div class="conclusion success"><strong>Conclusion · HUMAN METRICS AVAILABLE</strong>Human-related metrics recovered: heart_rate, steps (8 samples, 2 metric(s), median interval 60.0 minute(s), 25.0 hour(s) span).</div>
+ <section class="report-section" id="section-1"><h2><span>1</span>Evidence overview</h2><p class="section-subtitle">Report timezone: UTC. Categories and timestamps below come from successfully normalized records.</p>
+ <h3>Input and parsing summary</h3>
+ <div class="table-wrap"><table><thead><tr><th>Input file</th><th>Extension</th><th>Detected format</th><th>File size (bytes)</th><th>Recovered categories</th><th>Valid records</th><th>Available timestamp range</th><th>Parsing status</th></tr></thead><tbody><tr><td>combined.csv</td><td>.csv</td><td>csv</td><td>140</td><td>Heart rate, Steps (interval records)</td><td>8</td><td>2024-01-01 08:00 – 2024-01-02 09:00</td><td>DATA EXTRACTED</td></tr></tbody></table></div>
+ </section>
+-<section class="report-section" id="section-2"><h2><span>2</span>Recovered metrics</h2><p class="section-subtitle">Statistics describe normalized observations. Per-date step values do not establish complete-day coverage; conflicting aggregates are excluded.</p>
++<section class="report-section" id="section-2"><h2><span>2</span>Analysis parameters</h2><p class="section-subtitle">Configured values and thresholds used for this run.</p>
++<h3>Analysis parameters</h3>
++<div class="table-wrap"><table><thead><tr><th>Parameter</th><th>Value</th></tr></thead><tbody><tr><td>Timezone</td><td>UTC</td></tr><tr><td>Scope window</td><td>Whole recovered archive</td></tr><tr><td>Plausibility limits</td><td>heart_rate: 25–230 bpm; steps: 0–1000 steps per interval; steps_daily: 0–100000 steps/day; spo2: 0–100 %; sleep_duration: 0–24 hours</td></tr><tr><td>Dedupe rule</td><td>Same ts, metric, value, device and participant identifier</td></tr><tr><td>Outlier rule</td><td>|0.6745 × (x − median) / MAD| &gt; 4</td></tr><tr><td>Gap threshold</td><td>max(30 minutes, 3× median interval)</td></tr><tr><td>Granularity (Heart rate)</td><td>hourly</td></tr><tr><td>Granularity (Steps (interval records))</td><td>hourly</td></tr><tr><td>Tool version</td><td>0.4.0</td></tr></tbody></table></div>
++</section>
++<section class="report-section" id="section-3"><h2><span>3</span>Recovered metrics</h2><p class="section-subtitle">Statistics describe normalized observations. Per-date step values do not establish complete-day coverage; conflicting aggregates are excluded.</p>
+ <h3>Recovered human metrics</h3>
+ <div class="table-wrap"><table><thead><tr><th>Metric</th><th>Valid records</th><th>Mean</th><th>Median</th><th>Minimum</th><th>Maximum</th><th>Unit</th><th>Recorded total</th><th>Days with records</th></tr></thead><tbody><tr><td>Heart rate</td><td>4</td><td>76.0</td><td>76.0</td><td>70.0</td><td>82.0</td><td>bpm</td><td>–</td><td>–</td></tr><tr><td>Steps (interval records)</td><td>4</td><td>25.0</td><td>25.0</td><td>10.0</td><td>40.0</td><td>steps</td><td>100.0</td><td>2.0</td></tr></tbody></table></div>
+ <h3>Daily recorded step values</h3>
+ <div class="table-wrap"><table><thead><tr><th>Date</th><th>Recorded steps</th><th>Aggregation basis</th></tr></thead><tbody><tr><td>2024-01-01</td><td>30.0</td><td>Sum of interval records</td></tr><tr><td>2024-01-02</td><td>70.0</td><td>Sum of interval records</td></tr></tbody></table></div>
+ </section>
+-<section class="report-section" id="section-3"><h2><span>3</span>Visual analysis</h2><p class="section-subtitle">Charts are generated only where the recovered records support them.</p>
+-<figure class="chart"><img src="[EMBEDDED_PNG]" alt="Heart-rate observations over time; points show recovered samples without interpolation."><figcaption>Heart-rate observations over time; points show recovered samples without interpolation.</figcaption></figure>
+-<figure class="chart"><img src="[EMBEDDED_PNG]" alt="Mean heart rate by date with recorded observations."><figcaption>Mean heart rate by date with recorded observations.</figcaption></figure>
+-<figure class="chart"><img src="[EMBEDDED_PNG]" alt="Mean heart rate grouped by local hour of day."><figcaption>Mean heart rate grouped by local hour of day.</figcaption></figure>
+-<figure class="chart"><img src="[EMBEDDED_PNG]" alt="Recorded step values grouped by date; full-day coverage is not established."><figcaption>Recorded step values grouped by date; full-day coverage is not established.</figcaption></figure>
+-<figure class="chart"><img src="[EMBEDDED_PNG]" alt="Step values aggregated by recorded hour; unobserved hours are not plotted as zero."><figcaption>Step values aggregated by recorded hour; unobserved hours are not plotted as zero.</figcaption></figure>
++<section class="report-section" id="section-4"><h2><span>4</span>Visual analysis</h2><p class="section-subtitle">Charts are generated only where the recovered records support them.</p>
++<figure class="chart"><img src="[EMBEDDED_PNG]" alt="X axis: local date and time (UTC). Y axis: heart rate (bpm). One connected segment and its small markers represent recorded heart-rate samples; n=4, median sampling interval 60.0 minute(s), granularity: hourly. 1 gap(s) longer than 2.5× the median interval (150.0 minute(s)) remain as breaks; the median line and IQR band use the same recorded samples."><figcaption>X axis: local date and time (UTC). Y axis: heart rate (bpm). One connected segment and its small markers represent recorded heart-rate samples; n=4, median sampling interval 60.0 minute(s), granularity: hourly. 1 gap(s) longer than 2.5× the median interval (150.0 minute(s)) remain as breaks; the median line and IQR band use the same recorded samples.</figcaption></figure>
++<figure class="chart"><img src="[EMBEDDED_PNG]" alt="X axis: local date (UTC). Y axis: mean heart rate (bpm). One point represents the mean of n=4 recorded heart-rate samples on that date; granularity: hourly. Dates with no recorded samples leave gaps."><figcaption>X axis: local date (UTC). Y axis: mean heart rate (bpm). One point represents the mean of n=4 recorded heart-rate samples on that date; granularity: hourly. Dates with no recorded samples leave gaps.</figcaption></figure>
++<figure class="chart"><img src="[EMBEDDED_PNG]" alt="X axis: hour of day (UTC). Y axis: mean heart rate (bpm). One bar represents the mean of n=4 recorded heart-rate samples in that hour; granularity: hourly. Hours with no recorded samples are left as gaps."><figcaption>X axis: hour of day (UTC). Y axis: mean heart rate (bpm). One bar represents the mean of n=4 recorded heart-rate samples in that hour; granularity: hourly. Hours with no recorded samples are left as gaps.</figcaption></figure>
++<figure class="chart"><img src="[EMBEDDED_PNG]" alt="X axis: local date (UTC). Y axis: recorded step values (steps). One bar represents one date&#x27;s recorded sum/value for n=2 date row(s); granularity: hourly. Full-day coverage is not established."><figcaption>X axis: local date (UTC). Y axis: recorded step values (steps). One bar represents one date&#x27;s recorded sum/value for n=2 date row(s); granularity: hourly. Full-day coverage is not established.</figcaption></figure>
++<figure class="chart"><img src="[EMBEDDED_PNG]" alt="X axis: local date and time (UTC). Y axis: recorded step values (steps). One bar represents n=4 hourly recorded step total(s); granularity: hourly. Unobserved hours are left as gaps and are not treated as zero."><figcaption>X axis: local date and time (UTC). Y axis: recorded step values (steps). One bar represents n=4 hourly recorded step total(s); granularity: hourly. Unobserved hours are left as gaps and are not treated as zero.</figcaption></figure>
++<figure class="chart"><img src="[EMBEDDED_PNG]" alt="X axis: hour of day (UTC). Y axis: date (local calendar date). One cell represents observed metric availability for n=2 date row(s); granularity: hourly. White cells indicate no observed heart-rate or step record and are left as gaps."><figcaption>X axis: hour of day (UTC). Y axis: date (local calendar date). One cell represents observed metric availability for n=2 date row(s); granularity: hourly. White cells indicate no observed heart-rate or step record and are left as gaps.</figcaption></figure>
+ </section>
+-<section class="report-section" id="section-4"><h2><span>4</span>Notable observations</h2><p class="section-subtitle">Direct observations and explicitly identified statistical results; no behavioural or medical conclusions are drawn.</p>
++<section class="report-section" id="section-5"><h2><span>5</span>Notable observations</h2><p class="section-subtitle">Direct observations and explicitly identified statistical results; no behavioural or medical conclusions are drawn.</p>
+ <p class="observation">Highest recorded heart rate: 82 bpm at 2024-01-02 09:00 (UTC).</p>
+ <p class="observation">Highest per-date recorded step value: 70 steps on 2024-01-02 (Sum of interval records); complete-day coverage is not established.</p>
+ </section>
+-<section class="report-section" id="section-5"><h2><span>5</span>Data quality and limitations</h2><p class="section-subtitle">Only issues observed in this evidence or processing run are listed.</p>
++<section class="report-section" id="section-6"><h2><span>6</span>Method notes</h2><p class="section-subtitle">Limitations relevant to metrics present in this report.</p>
++<p class="observation">Optical sensors: Optical heart-rate and SpO2 measurements are sensor estimates and may degrade with motion, fit, skin contact or device conditions.</p>
++<p class="observation">Clocks: Device clocks may drift. Timestamps are interpreted from the supplied evidence and displayed in the selected report timezone.</p>
++</section>
++<section class="report-section" id="section-7"><h2><span>7</span>Data quality and limitations</h2><p class="section-subtitle">Only issues observed in this evidence or processing run are listed.</p>
+ <h3>Observed issues and handling</h3>
+ <div class="table-wrap"><table><thead><tr><th>Issue</th><th>Evidence</th><th>Handling</th></tr></thead><tbody><tr><td>Recording gaps in heart rate data</td><td>1 interval(s) exceeded 180 minutes; longest was 23.0 hours.</td><td>Charts show recorded observations only; gaps are not interpolated.</td></tr><tr><td>Recording gaps in steps data</td><td>1 interval(s) exceeded 180 minutes; longest was 23.0 hours.</td><td>Charts show recorded observations only; gaps are not interpolated.</td></tr></tbody></table></div>
+ </section>
+===== short_participant_window: extracted PDF text =====
+--- baseline_original/short_participant_window/pdf.txt
++++ baseline_cases/short_participant_window/pdf.txt
+@@ -6,35 +6,27 @@
+
+ Conclusion: INSUFFICIENT DATA
+
+-46 samples in the selected window for user-designated participant ID research-subject-17, but they are too sparse for
++46 sample(s) in the selected window for user-designated participant ID P-1 across 45.0 minute(s) with median interval 1.0
+
+-behavioural conclusions.
++minute(s) and 1 metric(s). The window is too short for trend or behavioural conclusions.
+
+ 1 Evidence overview
+
+ Report timezone: UTC. Categories and timestamps below come from successfully normalized records.
+
+-Scoped analysis: user-supplied participant ID research-subject-17; inclusive timestamp range 2024-01-01 08:00:00 through
++Scoped analysis: user-designated participant ID P-1; inclusive timestamp range 2024-01-01 08:00:00 through 2024-01-01
+
+-2024-01-01 08:45:00 (UTC). Statistics, observations, and visualisations use only recovered records in this range.
++08:45:00 (UTC). Statistics, observations, and visualisations use only recovered records in this range. Untimestamped
+
+-Untimestamped source-level metadata is retained as evidence context and is not attributed to this window.
++source-level metadata is retained as evidence context and is not attributed to this window.
+
+ Input and parsing summary
+
+-Input file Extensio
+-
+-n
+-
+-Detected
++Input file Extension Detected
+
+ format
+
+-File size
+-
+-(bytes)
+-
+-Recovered
++File size (bytes) Recovered
+
+ categories
+
+@@ -42,23 +34,51 @@
+
+ records
+
+-Available timestamp range Parsing
++Available timestamp
++
++range
++
++Parsing
+
+ status
+
+-short.csv .csv csv 1389 Heart rate 46 2024-01-01 08:00 – 2024-01-01
++short.csv .csv csv 1389 Heart rate 46 2024-01-01 08:00 –
+
+-08:45
++2024-01-01 08:45
+
+-DATA EXTR
++DATA
+
+-ACTED
++EXTRACTED
+
+-2 Recovered metrics
++2 Analysis parameters
+
+-Statistics describe normalized observations. Per-date step values do not establish complete-day coverage; conflicting aggregates are
++Configured values and thresholds used for this run.
+
+-excluded.
++Analysis parameters
++
++Parameter Value
++
++Timezone UTC
++
++Scope window 2024-01-01 08:00:00 through 2024-01-01 08:45:00 (UTC)
++
++Plausibility limits heart_rate: 25–230 bpm; steps: 0–1000 steps per interval; steps_daily: 0–100000
++
++steps/day; spo2: 0–100 %; sleep_duration: 0–24 hours
++
++Dedupe rule Same ts, metric, value, device and participant identifier
++
++Outlier rule |0.6745 × (x − median) / MAD| > 4
++
++Gap threshold max(30 minutes, 3× median interval)
++
++Granularity (Heart rate) raw samples
++
++Tool version 0.4.0
++
++3 Recovered metrics
++
++Statistics describe normalized observations.
+
+ Recovered human metrics
+
+@@ -66,15 +86,35 @@
+
+ Heart rate 46 71.96 72.0 70.0 74.0 bpm
+
+-3 Visual analysis
++4 Visual analysis
+
+ Charts are generated only where the recovered records support them.
++FOR AUTHORISED OFFICIAL USE ONLY [CASE_ID] · page 2
+
+-Heart-rate observations over time; points show recovered samples without interpolation.
++X axis: local date and time (UTC). Y axis: heart rate (bpm). One connected segment and its small markers represent recorded heart-rate
+
+-4 Notable observations
++samples; n=46, median sampling interval 1.0 minute(s), granularity: raw samples. No gaps longer than 2.5× the median interval (2.5
++
++minute(s)) were detected; the median line and IQR band use the same recorded samples.
++
++X axis: hour of day (UTC). Y axis: date (local calendar date). One cell represents observed metric availability for n=1 date row(s); granularity:
++
++hourly. White cells indicate no observed heart-rate or step record and are left as gaps.
++
++5 Notable observations
+
+ Direct observations and explicitly identified statistical results; no behavioural or medical conclusions are drawn.
+-FOR AUTHORISED OFFICIAL USE ONLY [CASE_ID] · page 2
+
+ Highest recorded heart rate: 74 bpm at 2024-01-01 08:04 (UTC).
++
++6 Method notes
++
++Limitations relevant to metrics present in this report.
++
++Optical sensors: Optical heart-rate and SpO2 measurements are sensor estimates and may degrade with motion, fit, skin
++
++contact or device conditions.
++
++Clocks: Device clocks may drift. Timestamps are interpreted from the supplied evidence and displayed in the selected report
++
++timezone.
+===== short_participant_window: HTML =====
+--- baseline_original/short_participant_window/report.html
++++ baseline_cases/short_participant_window/report.html
+@@ -48,20 +48,29 @@
+     </style></head><body><main class="page">
+ <header class="banner"><h1>Smartwatch Evidence Analysis Report</h1>
+ <div class="meta">[CASE_BANNER]</div></header>
+-<div class="conclusion warning"><strong>Conclusion · INSUFFICIENT DATA</strong>46 samples in the selected window for user-designated participant ID research-subject-17, but they are too sparse for behavioural conclusions.</div>
++<div class="conclusion warning"><strong>Conclusion · INSUFFICIENT DATA</strong>46 sample(s) in the selected window for user-designated participant ID P-1 across 45.0 minute(s) with median interval 1.0 minute(s) and 1 metric(s). The window is too short for trend or behavioural conclusions.</div>
+ <section class="report-section" id="section-1"><h2><span>1</span>Evidence overview</h2><p class="section-subtitle">Report timezone: UTC. Categories and timestamps below come from successfully normalized records.</p>
+-<p class="observation">Scoped analysis: user-supplied participant ID research-subject-17; inclusive timestamp range 2024-01-01 08:00:00 through 2024-01-01 08:45:00 (UTC). Statistics, observations, and visualisations use only recovered records in this range. Untimestamped source-level metadata is retained as evidence context and is not attributed to this window.</p>
++<p class="observation">Scoped analysis: user-designated participant ID P-1; inclusive timestamp range 2024-01-01 08:00:00 through 2024-01-01 08:45:00 (UTC). Statistics, observations, and visualisations use only recovered records in this range. Untimestamped source-level metadata is retained as evidence context and is not attributed to this window.</p>
+ <h3>Input and parsing summary</h3>
+ <div class="table-wrap"><table><thead><tr><th>Input file</th><th>Extension</th><th>Detected format</th><th>File size (bytes)</th><th>Recovered categories</th><th>Valid records</th><th>Available timestamp range</th><th>Parsing status</th></tr></thead><tbody><tr><td>short.csv</td><td>.csv</td><td>csv</td><td>1389</td><td>Heart rate</td><td>46</td><td>2024-01-01 08:00 – 2024-01-01 08:45</td><td>DATA EXTRACTED</td></tr></tbody></table></div>
+ </section>
+-<section class="report-section" id="section-2"><h2><span>2</span>Recovered metrics</h2><p class="section-subtitle">Statistics describe normalized observations. Per-date step values do not establish complete-day coverage; conflicting aggregates are excluded.</p>
++<section class="report-section" id="section-2"><h2><span>2</span>Analysis parameters</h2><p class="section-subtitle">Configured values and thresholds used for this run.</p>
++<h3>Analysis parameters</h3>
++<div class="table-wrap"><table><thead><tr><th>Parameter</th><th>Value</th></tr></thead><tbody><tr><td>Timezone</td><td>UTC</td></tr><tr><td>Scope window</td><td>2024-01-01 08:00:00 through 2024-01-01 08:45:00 (UTC)</td></tr><tr><td>Plausibility limits</td><td>heart_rate: 25–230 bpm; steps: 0–1000 steps per interval; steps_daily: 0–100000 steps/day; spo2: 0–100 %; sleep_duration: 0–24 hours</td></tr><tr><td>Dedupe rule</td><td>Same ts, metric, value, device and participant identifier</td></tr><tr><td>Outlier rule</td><td>|0.6745 × (x − median) / MAD| &gt; 4</td></tr><tr><td>Gap threshold</td><td>max(30 minutes, 3× median interval)</td></tr><tr><td>Granularity (Heart rate)</td><td>raw samples</td></tr><tr><td>Tool version</td><td>0.4.0</td></tr></tbody></table></div>
++</section>
++<section class="report-section" id="section-3"><h2><span>3</span>Recovered metrics</h2><p class="section-subtitle">Statistics describe normalized observations.</p>
+ <h3>Recovered human metrics</h3>
+ <div class="table-wrap"><table><thead><tr><th>Metric</th><th>Valid records</th><th>Mean</th><th>Median</th><th>Minimum</th><th>Maximum</th><th>Unit</th></tr></thead><tbody><tr><td>Heart rate</td><td>46</td><td>71.96</td><td>72.0</td><td>70.0</td><td>74.0</td><td>bpm</td></tr></tbody></table></div>
+ </section>
+-<section class="report-section" id="section-3"><h2><span>3</span>Visual analysis</h2><p class="section-subtitle">Charts are generated only where the recovered records support them.</p>
+-<figure class="chart"><img src="[EMBEDDED_PNG]" alt="Heart-rate observations over time; points show recovered samples without interpolation."><figcaption>Heart-rate observations over time; points show recovered samples without interpolation.</figcaption></figure>
++<section class="report-section" id="section-4"><h2><span>4</span>Visual analysis</h2><p class="section-subtitle">Charts are generated only where the recovered records support them.</p>
++<figure class="chart"><img src="[EMBEDDED_PNG]" alt="X axis: local date and time (UTC). Y axis: heart rate (bpm). One connected segment and its small markers represent recorded heart-rate samples; n=46, median sampling interval 1.0 minute(s), granularity: raw samples. No gaps longer than 2.5× the median interval (2.5 minute(s)) were detected; the median line and IQR band use the same recorded samples."><figcaption>X axis: local date and time (UTC). Y axis: heart rate (bpm). One connected segment and its small markers represent recorded heart-rate samples; n=46, median sampling interval 1.0 minute(s), granularity: raw samples. No gaps longer than 2.5× the median interval (2.5 minute(s)) were detected; the median line and IQR band use the same recorded samples.</figcaption></figure>
++<figure class="chart"><img src="[EMBEDDED_PNG]" alt="X axis: hour of day (UTC). Y axis: date (local calendar date). One cell represents observed metric availability for n=1 date row(s); granularity: hourly. White cells indicate no observed heart-rate or step record and are left as gaps."><figcaption>X axis: hour of day (UTC). Y axis: date (local calendar date). One cell represents observed metric availability for n=1 date row(s); granularity: hourly. White cells indicate no observed heart-rate or step record and are left as gaps.</figcaption></figure>
+ </section>
+-<section class="report-section" id="section-4"><h2><span>4</span>Notable observations</h2><p class="section-subtitle">Direct observations and explicitly identified statistical results; no behavioural or medical conclusions are drawn.</p>
++<section class="report-section" id="section-5"><h2><span>5</span>Notable observations</h2><p class="section-subtitle">Direct observations and explicitly identified statistical results; no behavioural or medical conclusions are drawn.</p>
+ <p class="observation">Highest recorded heart rate: 74 bpm at 2024-01-01 08:04 (UTC).</p>
+ </section>
++<section class="report-section" id="section-6"><h2><span>6</span>Method notes</h2><p class="section-subtitle">Limitations relevant to metrics present in this report.</p>
++<p class="observation">Optical sensors: Optical heart-rate and SpO2 measurements are sensor estimates and may degrade with motion, fit, skin contact or device conditions.</p>
++<p class="observation">Clocks: Device clocks may drift. Timestamps are interpreted from the supplied evidence and displayed in the selected report timezone.</p>
++</section>
+ <footer class="footer"><span>FOR AUTHORISED OFFICIAL USE ONLY</span><span class="right">[CASE_FOOTER]</span></footer></main></body></html>
+===== empty_failed: extracted PDF text =====
+--- baseline_original/empty_failed/pdf.txt
++++ baseline_cases/empty_failed/pdf.txt
+@@ -36,7 +36,31 @@
+
+ empty.csv .csv empty 0 None 0 Not recovered CORRUPT
+
+-2 Data quality and limitations
++2 Analysis parameters
++
++Configured values and thresholds used for this run.
++
++Analysis parameters
++
++Parameter Value
++
++Timezone UTC
++
++Scope window Whole recovered archive
++
++Plausibility limits heart_rate: 25–230 bpm; steps: 0–1000 steps per interval; steps_daily: 0–100000
++
++steps/day; spo2: 0–100 %; sleep_duration: 0–24 hours
++
++Dedupe rule Same ts, metric, value, device and participant identifier
++
++Outlier rule |0.6745 × (x − median) / MAD| > 4
++
++Gap threshold max(30 minutes, 3× median interval)
++
++Tool version 0.4.0
++
++3 Data quality and limitations
+
+ Only issues observed in this evidence or processing run are listed.
+
+===== empty_failed: HTML =====
+--- baseline_original/empty_failed/report.html
++++ baseline_cases/empty_failed/report.html
+@@ -53,7 +53,11 @@
+ <h3>Input and parsing summary</h3>
+ <div class="table-wrap"><table><thead><tr><th>Input file</th><th>Extension</th><th>Detected format</th><th>File size (bytes)</th><th>Recovered categories</th><th>Valid records</th><th>Available timestamp range</th><th>Parsing status</th></tr></thead><tbody><tr><td>empty.csv</td><td>.csv</td><td>empty</td><td>0</td><td>None</td><td>0</td><td>Not recovered</td><td>CORRUPT</td></tr></tbody></table></div>
+ </section>
+-<section class="report-section" id="section-2"><h2><span>2</span>Data quality and limitations</h2><p class="section-subtitle">Only issues observed in this evidence or processing run are listed.</p>
++<section class="report-section" id="section-2"><h2><span>2</span>Analysis parameters</h2><p class="section-subtitle">Configured values and thresholds used for this run.</p>
++<h3>Analysis parameters</h3>
++<div class="table-wrap"><table><thead><tr><th>Parameter</th><th>Value</th></tr></thead><tbody><tr><td>Timezone</td><td>UTC</td></tr><tr><td>Scope window</td><td>Whole recovered archive</td></tr><tr><td>Plausibility limits</td><td>heart_rate: 25–230 bpm; steps: 0–1000 steps per interval; steps_daily: 0–100000 steps/day; spo2: 0–100 %; sleep_duration: 0–24 hours</td></tr><tr><td>Dedupe rule</td><td>Same ts, metric, value, device and participant identifier</td></tr><tr><td>Outlier rule</td><td>|0.6745 × (x − median) / MAD| &gt; 4</td></tr><tr><td>Gap threshold</td><td>max(30 minutes, 3× median interval)</td></tr><tr><td>Tool version</td><td>0.4.0</td></tr></tbody></table></div>
++</section>
++<section class="report-section" id="section-3"><h2><span>3</span>Data quality and limitations</h2><p class="section-subtitle">Only issues observed in this evidence or processing run are listed.</p>
+ <h3>Observed issues and handling</h3>
+ <div class="table-wrap"><table><thead><tr><th>Issue</th><th>Evidence</th><th>Handling</th></tr></thead><tbody><tr><td>empty.csv: CORRUPT</td><td>File is empty</td><td>Nothing can be concluded</td></tr></tbody></table></div>
+ </section>
