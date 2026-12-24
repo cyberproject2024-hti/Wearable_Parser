@@ -305,7 +305,7 @@ class CaseManagementPage(QWidget):
     def set_temporary_dir(self, directory: str | Path) -> None:
         self.temporary_dir = Path(directory).expanduser()
 
-    def refresh(self) -> None:
+    def refresh(self, *, skip_analysis_for: str | None = None) -> None:
         cases = self.case_store.list_all()
         self.case_table.setRowCount(len(cases))
         for row, case in enumerate(cases):
@@ -318,14 +318,14 @@ class CaseManagementPage(QWidget):
             )
             for column, value in enumerate(values):
                 self.case_table.setItem(row, column, QTableWidgetItem(value))
-        self.show_selected_case()
+        self.show_selected_case(skip_analysis_for=skip_analysis_for)
 
     def selected_case_id(self) -> str | None:
         row = self.case_table.currentRow()
         item = self.case_table.item(row, 0) if row >= 0 else None
         return item.text() if item is not None else None
 
-    def show_selected_case(self) -> None:
+    def show_selected_case(self, *, skip_analysis_for: str | None = None) -> None:
         self.tabs.setTabEnabled(2, False)
         if self.tabs.currentIndex() == 2:
             self.tabs.setCurrentIndex(1)
@@ -376,6 +376,9 @@ class CaseManagementPage(QWidget):
         self.evidence_progress_bar.setValue(100 if evidence else 0)
         self.triage_ready_label.setVisible(bool(evidence))
         self.results_viewer.scope_options_checkbox.setEnabled(bool(evidence))
+
+        if case_id == skip_analysis_for:
+            return
 
         # Load analysis results if available
         case_root = self.case_store.case_path(case_id)
@@ -621,7 +624,7 @@ class CaseManagementPage(QWidget):
         self.integrity_label.setText(f"Integrity status: {integrity}")
         self.status_label.setText("Forensic analysis completed.")
         case_id = analysis.get("meta", {}).get("case_id") or self.selected_case_id()
-        self.refresh()
+        self.refresh(skip_analysis_for=case_id)
         if case_id:
             self.results_viewer.set_analysis(case_id, analysis)
 

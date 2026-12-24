@@ -282,7 +282,7 @@ def _report_hr_timeline(c):
         ax.xaxis.set_major_formatter(mdates.DateFormatter("%d %b %H:%M", tz=zone))
     ax.set_xlabel(f"Date and time ({c['tz']})", fontsize=7)
     ax.set_ylabel("Heart rate (bpm)", fontsize=7)
-    ax.legend(fontsize=7, frameon=False)
+    ax.legend(fontsize=7, frameon=False, loc="upper right")
     fig.autofmt_xdate()
 
     granularity = choose_granularity(span_hours)

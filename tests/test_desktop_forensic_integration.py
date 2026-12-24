@@ -7,7 +7,7 @@ import zipfile
 
 import pandas as pd
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QThread, Qt
 from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
 
 from desktop.app_paths import AppPaths
@@ -214,6 +214,14 @@ def test_case_management_add_evidence_and_analysis_flow(qtbot, tmp_path, monkeyp
     page.results_viewer.scope_options_checkbox.setChecked(True)
 
     # 2. Run Forensic Analysis
+    load_analysis_on_gui_thread = []
+    original_load_analysis = service.load_analysis
+
+    def track_load_analysis(*args, **kwargs):
+        load_analysis_on_gui_thread.append(QThread.currentThread() == page.thread())
+        return original_load_analysis(*args, **kwargs)
+
+    monkeypatch.setattr(service, "load_analysis", track_load_analysis)
     page.run_analysis_on_selected_case()
     assert page.active_worker is not None
 
@@ -221,6 +229,7 @@ def test_case_management_add_evidence_and_analysis_flow(qtbot, tmp_path, monkeyp
         pass
 
     # Verify results viewer populated
+    assert load_analysis_on_gui_thread == [False]
     assert page.progress_bar.value() == 100
     assert "Forensic analysis completed" in page.status_label.text()
     assert "6" in page.results_viewer.total_samples_card.text()
