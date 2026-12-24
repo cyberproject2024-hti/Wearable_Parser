@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QComboBox,
@@ -119,6 +119,8 @@ class CaseManagementPage(QWidget):
         self.default_export_dir = Path.home() / "Documents"
         self.temporary_dir = self.case_store.root.parent / "tmp"
         self.active_worker: AnalysisWorker | DemoAnalysisWorker | None = None
+        self._scope_preference_case_id: str | None = None
+        self._participant_scope_requested = False
 
         layout = QVBoxLayout(self)
 
@@ -210,28 +212,32 @@ class CaseManagementPage(QWidget):
         analysis_tab = QWidget()
         analysis_layout = QVBoxLayout(analysis_tab)
 
-        analysis_actions = QHBoxLayout()
+        evidence_progress_layout = QHBoxLayout()
         self.add_evidence_button = QPushButton("Add Evidence")
-        self.run_analysis_button = QPushButton("Run Forensic Analysis")
+        self.evidence_progress_bar = QProgressBar()
+        self.evidence_progress_bar.setRange(0, 100)
+        self.evidence_progress_bar.setValue(0)
+        evidence_progress_layout.addWidget(self.add_evidence_button)
+        evidence_progress_layout.addWidget(self.evidence_progress_bar, 1)
+        analysis_layout.addLayout(evidence_progress_layout)
 
-        analysis_actions.addWidget(self.add_evidence_button)
+        analysis_actions = QHBoxLayout()
+        self.run_analysis_button = QPushButton("Run Forensic Analysis")
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setEnabled(False)
         analysis_actions.addWidget(self.run_analysis_button)
-        analysis_actions.addStretch(1)
+        analysis_actions.addWidget(self.progress_bar, 1)
+        analysis_actions.addWidget(self.cancel_button)
         analysis_layout.addLayout(analysis_actions)
 
         # Progress & Live Status Row
         progress_layout = QHBoxLayout()
         self.status_label = QLabel("Ready.")
         self.integrity_label = QLabel("Integrity status: not checked")
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setRange(0, 100)
-        self.progress_bar.setValue(0)
-        self.cancel_button = QPushButton("Cancel")
-        self.cancel_button.setEnabled(False)
-
-        progress_layout.addWidget(self.status_label, 1)
-        progress_layout.addWidget(self.progress_bar, 2)
-        progress_layout.addWidget(self.cancel_button)
+        progress_layout.addWidget(self.status_label)
         analysis_layout.addLayout(progress_layout)
         analysis_layout.addWidget(self.integrity_label)
 
@@ -241,6 +247,9 @@ class CaseManagementPage(QWidget):
             self.results_viewer.scope_options_widget
         )
         analysis_layout.addWidget(self.results_viewer.scope_options_widget)
+        self.triage_ready_label = QLabel("Artifact Triage is ready now")
+        self.triage_ready_label.hide()
+        analysis_layout.addWidget(self.triage_ready_label)
 
         triage_tab = QWidget()
         triage_layout = QVBoxLayout(triage_tab)
@@ -274,6 +283,9 @@ class CaseManagementPage(QWidget):
             self.export_verified_case_bundle
         )
         self.results_viewer.analysis_ready.connect(self._on_analysis_ready)
+        self.results_viewer.scope_options_checkbox.toggled.connect(
+            self._remember_participant_scope
+        )
         self.results_viewer.scope_applied.connect(self._on_scope_applied)
         self.results_viewer.scope_cleared.connect(self._on_scope_cleared)
 
@@ -318,12 +330,17 @@ class CaseManagementPage(QWidget):
         if self.tabs.currentIndex() == 2:
             self.tabs.setCurrentIndex(1)
         case_id = self.selected_case_id()
+        if case_id != self._scope_preference_case_id:
+            self._scope_preference_case_id = case_id
+            self._participant_scope_requested = False
         if not case_id:
             self.selected_case_label.setText("Select a case to view its record.")
             self.evidence_table.setRowCount(0)
             self.custody_table.setRowCount(0)
             self.reports_label.setText("No reports")
             self.results_viewer.clear()
+            self.triage_ready_label.hide()
+            self.evidence_progress_bar.setValue(0)
             return
 
         details = self.case_store.case_info(case_id)
@@ -356,6 +373,9 @@ class CaseManagementPage(QWidget):
         self._refresh_custody_table(case_id)
         reports = [report["name"] for report in details.get("reports", [])]
         self.reports_label.setText(", ".join(reports) if reports else "No reports")
+        self.evidence_progress_bar.setValue(100 if evidence else 0)
+        self.triage_ready_label.setVisible(bool(evidence))
+        self.results_viewer.scope_options_checkbox.setEnabled(bool(evidence))
 
         # Load analysis results if available
         case_root = self.case_store.case_path(case_id)
@@ -375,10 +395,12 @@ class CaseManagementPage(QWidget):
                 self.results_viewer.clear()
                 self.results_viewer.case_id = case_id
                 self.status_label.setText(f"Could not load analysis: {error}")
+                self.results_viewer.scope_options_checkbox.setEnabled(bool(evidence))
         else:
             self.results_viewer.clear()
             self.results_viewer.case_id = case_id
             self.integrity_label.setText("Integrity status: not checked")
+            self.results_viewer.scope_options_checkbox.setEnabled(bool(evidence))
 
     def _refresh_custody_table(self, case_id: str) -> None:
         try:
@@ -417,8 +439,16 @@ class CaseManagementPage(QWidget):
         self.tabs.setTabEnabled(2, True)
         self.tabs.setCurrentIndex(2)
 
+    def _remember_participant_scope(self, checked: bool) -> None:
+        self._participant_scope_requested = checked
+
     def _on_analysis_ready(self, case_id: str) -> None:
         if self.results_viewer.case_id == case_id:
+            if self._participant_scope_requested:
+                blocker = QSignalBlocker(self.results_viewer.scope_options_checkbox)
+                self.results_viewer.scope_options_checkbox.setChecked(True)
+                del blocker
+                self.results_viewer.scope_group.show()
             self.tabs.setTabEnabled(2, True)
 
     def _on_scope_cleared(self, case_id: str) -> None:
@@ -466,12 +496,16 @@ class CaseManagementPage(QWidget):
             intake_dir.mkdir(exist_ok=True)
 
             copied = []
-            for src in files:
+            self.evidence_progress_bar.setValue(0)
+            for index, src in enumerate(files, start=1):
                 dest = intake_dir / src.name
                 if src.resolve() != dest.resolve():
                     atomic_copy_file(src, dest)
                 case.add_evidence(dest, surface=values["interface"])
                 copied.append(dest)
+                self.evidence_progress_bar.setValue(
+                    round(index * 100 / len(files))
+                )
 
             case.log(
                 "intake",

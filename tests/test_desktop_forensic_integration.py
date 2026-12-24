@@ -207,6 +207,11 @@ def test_case_management_add_evidence_and_analysis_flow(qtbot, tmp_path, monkeyp
     assert dialog_defaults["case_metadata"]["context"] == "Initial case context"
     assert page.evidence_table.rowCount() == 1
     assert page.evidence_table.item(0, 0).text() == "steps.csv"
+    assert page.evidence_progress_bar.value() == 100
+    assert page.triage_ready_label.text() == "Artifact Triage is ready now"
+    assert not page.triage_ready_label.isHidden()
+    assert page.results_viewer.scope_options_checkbox.isEnabled()
+    page.results_viewer.scope_options_checkbox.setChecked(True)
 
     # 2. Run Forensic Analysis
     page.run_analysis_on_selected_case()
@@ -220,8 +225,8 @@ def test_case_management_add_evidence_and_analysis_flow(qtbot, tmp_path, monkeyp
     assert "Forensic analysis completed" in page.status_label.text()
     assert "6" in page.results_viewer.total_samples_card.text()
     assert page.tabs.isTabEnabled(2)
-    assert not page.results_viewer.scope_options_checkbox.isChecked()
-    assert page.results_viewer.scope_group.isHidden()
+    assert page.results_viewer.scope_options_checkbox.isChecked()
+    assert not page.results_viewer.scope_group.isHidden()
     assert page.results_viewer.scope_table.rowCount() == 6
     page.tabs.setCurrentIndex(2)
     assert page.tabs.currentIndex() == 2
