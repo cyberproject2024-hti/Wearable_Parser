@@ -1,29 +1,21 @@
 """Wearable catalogue and acquisition categories."""
 INTERFACES = {
  "device": ("Extracted Data", "Structured wearable data exports and archives.",
-            ".csv · .xlsx · .db / .sqlite · .zip · .tar · JSON health/activity exports", []),
- "cloud": ("Companion app data", "App backup, decompiled app, or both.",
-           "App backup · Decompiled app · App backup + decompiled app", []),
+            "CSV · TSV · ZIP · TAR · XLSX", []),
  "network": ("Network logs", "Previously captured BLE or device-traffic logs.",
-            "BLE logs · Device traffic (.pcap/.pcapng)", []),
+            "Device traffic · BLE logs (.pcap/.pcapng)", []),
  "live": ("Live Data Acquisition", "Explicitly opt in to an authorised, local device acquisition.",
           "Android ADB or iPhone encrypted logical backup", []),
 }
 ACQUISITION_SUBTYPES = {
     "device": [
-        "CSV health/activity export",
-        "XLSX health/activity export",
-        "ZIP archive",
-        "TAR archive",
-        "JSON health/activity export",
-        "SQLite database (.db)",
+        "CSV",
+        "TSV",
+        "ZIP",
+        "TAR",
+        "XLSX",
     ],
-    "cloud": [
-        "App backup",
-        "Decompiled app",
-        "App backup + decompiled app",
-    ],
-    "network": ["BLE logs", "Device traffic"],
+    "network": ["Device traffic", "BLE logs (.pcap, .pcapng)"],
     "live": ["Connect your device"],
 }
 # family: (type, examples, companion app, device route, cloud route, network route)

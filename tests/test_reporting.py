@@ -56,11 +56,16 @@ def test_granularity_rule_boundaries():
 
 def test_acquisition_catalog_exposes_extracted_and_live_intake():
     assert catalog.INTERFACES["device"][0] == "Extracted Data"
+    assert catalog.INTERFACES["network"][0] == "Network logs"
     assert catalog.INTERFACES["live"][0] == "Live Data Acquisition"
+    assert set(catalog.INTERFACES) == {"device", "network", "live"}
     assert "other" not in catalog.INTERFACES
     assert catalog.ACQUISITION_SUBTYPES["live"] == ["Connect your device"]
-    assert "SQLite database (.db)" in catalog.ACQUISITION_SUBTYPES["device"]
-    assert ".db" in catalog.INTERFACES["device"][2]
+    assert catalog.ACQUISITION_SUBTYPES["device"] == ["CSV", "TSV", "ZIP", "TAR", "XLSX"]
+    assert catalog.ACQUISITION_SUBTYPES["network"] == [
+        "Device traffic",
+        "BLE logs (.pcap, .pcapng)",
+    ]
 
 
 def test_sparse_sleep_and_spo2_use_tables(tmp_path):

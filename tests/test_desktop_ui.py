@@ -110,14 +110,36 @@ def test_new_case_dialog_uses_context_and_nested_acquisition_types(qtbot):
     assert dialog.interface.itemText(0) == "Extracted Data"
     assert not hasattr(dialog, "guidance")
     assert not hasattr(dialog, "provenance")
-    dialog.interface.setCurrentIndex(dialog.interface.findData("cloud"))
-    dialog.acquisition_detail.setCurrentText("App backup + decompiled app")
+    dialog.interface.setCurrentIndex(dialog.interface.findData("network"))
+    dialog.acquisition_detail.setCurrentText("BLE logs (.pcap, .pcapng)")
     dialog.context.setPlainText("Case context")
 
     values = dialog.values()
 
-    assert values["acquisition_detail"] == "App backup + decompiled app"
+    assert values["acquisition_detail"] == "BLE logs (.pcap, .pcapng)"
     assert values["context"] == "Case context"
+
+
+def test_new_case_live_selection_requires_a_device_profile(qtbot, monkeypatch):
+    dialog = NewCaseDialog()
+    qtbot.addWidget(dialog)
+    warnings = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda *args, **kwargs: warnings.append(args[1:3]),
+    )
+
+    dialog.interface.setCurrentIndex(dialog.interface.findData("live"))
+    assert not dialog.live_profile.isHidden()
+    dialog.accept()
+    assert dialog.result() != QDialog.DialogCode.Accepted
+    assert warnings
+
+    dialog.live_profile.setCurrentIndex(
+        dialog.live_profile.findData("non_rooted_android")
+    )
+    assert dialog.values()["live_acquisition_profile"] == "non_rooted_android"
 
 
 def test_home_delete_key_confirms_and_deletes_selected_case(qtbot, tmp_path, monkeypatch):
@@ -177,6 +199,48 @@ def test_main_window_creates_case_with_intake_custody(qtbot, tmp_path, monkeypat
     assert details["family"] == "Fitbit"
     assert details["acquisition_detail"] == "App backup"
     assert details["context"] == "source context"
+
+
+def test_main_window_starts_live_workflow_for_selected_profile(
+    qtbot, tmp_path, monkeypatch
+):
+    settings = _settings(tmp_path)
+    window = MainWindow(settings, _paths(tmp_path, settings))
+    qtbot.addWidget(window)
+    started = []
+
+    class AcceptedDialog:
+        DialogCode = QDialog.DialogCode
+
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        @staticmethod
+        def values():
+            return {
+                "case_id": "live-case",
+                "examiner": "Examiner",
+                "authority": "Consent",
+                "family": "Samsung Galaxy Watch / Fit",
+                "interface": "live",
+                "acquisition_detail": "Connect your device",
+                "live_acquisition_profile": "non_rooted_android",
+                "context": "",
+            }
+
+    monkeypatch.setattr("desktop.main_window.NewCaseDialog", AcceptedDialog)
+    monkeypatch.setattr(
+        window.case_page,
+        "acquire_live_for_case",
+        lambda case_id, profile: started.append((case_id, profile)),
+    )
+
+    window.create_case()
+
+    assert started == [("live-case", "non_rooted_android")]
 
 
 def test_settings_page_persists_and_emits_updated_settings(

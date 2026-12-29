@@ -69,6 +69,128 @@ def test_desktop_live_acquisition_is_opt_in_by_default(qtbot):
     assert dialog.live_profile.itemData(4) == AcquisitionProfile.JAILBROKEN_IPHONE.value
 
 
+def test_desktop_live_interface_shows_device_profile(qtbot):
+    dialog = AddEvidenceDialog()
+    qtbot.addWidget(dialog)
+
+    live_index = dialog.interface.findData("live")
+    dialog.interface.setCurrentIndex(live_index)
+
+    assert not dialog.live_profile.isHidden()
+    assert not dialog.live_profile_scope.isHidden()
+    assert dialog.acquisition_detail.currentText() == "Connect your device"
+    assert dialog.values()["live_data_acquisition"] is True
+
+
+def test_live_case_acquisition_registers_files_in_custody(qtbot, tmp_path, monkeypatch):
+    from desktop.pages.case_management import CaseManagementPage
+    from live_acquisition.models import AcquisitionResult
+    from smartwatch_fw.casestore import CaseStore
+
+    store = CaseStore(tmp_path / "cases")
+    case = store.create_case("live-intake-case", "examiner", "authority")
+    page = CaseManagementPage(store)
+    qtbot.addWidget(page)
+    evidence = tmp_path / "acquired.csv"
+    evidence.write_text("timestamp,steps\n2026-01-01T00:00:00Z,10\n", encoding="utf-8")
+    result = AcquisitionResult(
+        DeviceStatus.READY,
+        "Acquisition complete.",
+        files=(evidence,),
+        sha256={evidence.name: hashlib.sha256(evidence.read_bytes()).hexdigest()},
+    )
+    monkeypatch.setattr(
+        page, "_run_live_acquisition", lambda *_args: ([evidence], result)
+    )
+    next_steps = []
+    monkeypatch.setattr(
+        page,
+        "_offer_live_acquisition_next_step",
+        lambda case_id, files, message: next_steps.append(
+            (case_id, files, message)
+        ),
+    )
+
+    page.acquire_live_for_case(case.id, AcquisitionProfile.NON_ROOTED_ANDROID.value)
+
+    registered = store.get_case(case.id).evidence
+    assert any(item["sha256"] == result.sha256[evidence.name] for item in registered.values())
+    assert store.verify(case.id)
+    assert next_steps == [(case.id, [evidence], result.message)]
+
+
+def test_live_acquisition_next_steps_export_or_open_analysis(
+    qtbot, tmp_path, monkeypatch
+):
+    from PySide6.QtWidgets import QMessageBox as QtMessageBox
+    from desktop.pages import case_management
+    from desktop.pages.case_management import CaseManagementPage
+    from smartwatch_fw.casestore import CaseStore
+
+    choice = {"label": "Go to analysis"}
+
+    class Prompt:
+        ButtonRole = QtMessageBox.ButtonRole
+
+        def __init__(self, _parent):
+            self.buttons = {}
+            self.selected = None
+
+        def setWindowTitle(self, _title):
+            pass
+
+        def setText(self, _text):
+            pass
+
+        def setInformativeText(self, _text):
+            pass
+
+        def addButton(self, label, _role):
+            button = object()
+            self.buttons[label] = button
+            return button
+
+        def exec(self):
+            self.selected = self.buttons[choice["label"]]
+
+        def clickedButton(self):
+            return self.selected
+
+        @staticmethod
+        def information(*_args, **_kwargs):
+            pass
+
+    store = CaseStore(tmp_path / "cases")
+    case = store.create_case("live-next-step-case", "examiner", "authority")
+    page = CaseManagementPage(store)
+    qtbot.addWidget(page)
+    evidence = tmp_path / "acquired.csv"
+    evidence.write_text("timestamp,steps\n2026-01-01T00:00:00Z,10\n", encoding="utf-8")
+    export_root = tmp_path / "exports"
+    export_root.mkdir()
+    monkeypatch.setattr(case_management, "QMessageBox", Prompt)
+    monkeypatch.setattr(
+        case_management.QFileDialog,
+        "getExistingDirectory",
+        lambda *_args, **_kwargs: str(export_root),
+    )
+
+    page._offer_live_acquisition_next_step(
+        case.id, [evidence], "Acquisition complete."
+    )
+    assert page.tabs.currentIndex() == 1
+
+    choice["label"] = "Save evidence to another folder..."
+    page._offer_live_acquisition_next_step(
+        case.id, [evidence], "Acquisition complete."
+    )
+
+    exported_files = list(export_root.glob("*_live_evidence_*/acquired.csv"))
+    assert len(exported_files) == 1
+    assert exported_files[0].read_bytes() == evidence.read_bytes()
+    assert store.verify(case.id)
+
+
 def test_desktop_and_web_engines_return_same_parsed_output(tmp_path):
     parser_script = """
 import json

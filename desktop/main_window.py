@@ -111,6 +111,12 @@ class MainWindow(QMainWindow):
             return
         self.refresh_cases()
         self.open_case(case.id)
+        if values.get("interface") == "live" and values.get(
+            "live_acquisition_profile"
+        ):
+            self.case_page.acquire_live_for_case(
+                case.id, values["live_acquisition_profile"]
+            )
         self.logger.info("Created case record")
 
     def open_case(self, case_id: str) -> None:

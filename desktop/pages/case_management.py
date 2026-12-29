@@ -66,6 +66,13 @@ class NewCaseDialog(QDialog):
         for key, details in INTERFACES.items():
             self.interface.addItem(details[0], key)
         self.acquisition_detail = QComboBox()
+        self.live_profile = QComboBox()
+        self.live_profile.addItem("Select device profile…", "")
+        self.live_profile.addItem("Rooted Android", "rooted_android")
+        self.live_profile.addItem("Non-rooted Android", "non_rooted_android")
+        self.live_profile.addItem("Non-jailbroken iPhone", "non_jailbroken_iphone")
+        self.live_profile.addItem("Jailbroken iPhone", "jailbroken_iphone")
+        self.live_profile.setVisible(False)
         self.context = QPlainTextEdit()
         self.context.setMaximumHeight(90)
         layout.addRow("Case ID (optional)", self.case_id)
@@ -74,6 +81,7 @@ class NewCaseDialog(QDialog):
         layout.addRow("Wearable family", self.family)
         layout.addRow("Acquisition interface", self.interface)
         layout.addRow("Acquisition type", self.acquisition_detail)
+        layout.addRow("Connect your device", self.live_profile)
         layout.addRow("Context", self.context)
         self.interface.currentIndexChanged.connect(self.update_acquisition_details)
         buttons = QDialogButtonBox(
@@ -88,6 +96,20 @@ class NewCaseDialog(QDialog):
         interface = self.interface.currentData()
         self.acquisition_detail.clear()
         self.acquisition_detail.addItems(ACQUISITION_SUBTYPES.get(interface, []))
+        self.live_profile.setVisible(interface == "live")
+
+    def accept(self) -> None:
+        if (
+            self.interface.currentData() == "live"
+            and not self.live_profile.currentData()
+        ):
+            QMessageBox.warning(
+                self,
+                "Device Profile Required",
+                "Select a device profile for live acquisition.",
+            )
+            return
+        super().accept()
 
     def values(self) -> dict[str, str]:
         return {
@@ -97,6 +119,7 @@ class NewCaseDialog(QDialog):
             "family": self.family.currentText(),
             "interface": self.interface.currentData(),
             "acquisition_detail": self.acquisition_detail.currentText(),
+            "live_acquisition_profile": self.live_profile.currentData(),
             "context": self.context.toPlainText().strip(),
         }
 
@@ -597,7 +620,7 @@ class CaseManagementPage(QWidget):
                     partial=live_result.partial,
                     message=live_result.message,
                     files=[path.name for path in live_result.files],
-                    sha256=live_result.sha256,
+                    files_sha256=live_result.sha256,
                     details=live_result.details,
                 )
             self.timezone = values["timezone"]
@@ -609,6 +632,93 @@ class CaseManagementPage(QWidget):
             self.refresh()
         except Exception as error:
             QMessageBox.critical(self, "Add Evidence Failed", str(error))
+
+    def acquire_live_for_case(self, case_id: str, profile: str) -> None:
+        case_info = self.case_store.case_info(case_id)
+        files, result = self._run_live_acquisition(case_id, case_info, profile)
+        if result is None:
+            return
+
+        try:
+            case = self.case_store.get_case(case_id)
+            for path in files:
+                case.add_evidence(path, surface="live")
+            case.log(
+                "LIVE_ACQUISITION_RESULT",
+                profile=profile,
+                status=result.status.value,
+                partial=result.partial,
+                message=result.message,
+                files=[path.name for path in files],
+                files_sha256=result.sha256,
+                details=result.details,
+            )
+        except (OSError, ValueError) as error:
+            QMessageBox.critical(self, "Evidence Registration Failed", str(error))
+            return
+
+        self.refresh()
+        if not files:
+            QMessageBox.warning(
+                self,
+                "Live Acquisition",
+                f"{result.status.value.upper()}: {result.message}",
+            )
+            return
+        self._offer_live_acquisition_next_step(case_id, files, result.message)
+
+    def _offer_live_acquisition_next_step(
+        self, case_id: str, files: list[Path], acquisition_message: str
+    ) -> None:
+        prompt = QMessageBox(self)
+        prompt.setWindowTitle("Evidence acquired")
+        prompt.setText(
+            f"{len(files)} file(s) were saved in this user's case folder and "
+            "registered with the custody log."
+        )
+        prompt.setInformativeText(acquisition_message)
+        save_button = prompt.addButton(
+            "Save evidence to another folder...", QMessageBox.ButtonRole.ActionRole
+        )
+        analysis_button = prompt.addButton(
+            "Go to analysis", QMessageBox.ButtonRole.AcceptRole
+        )
+        prompt.exec()
+
+        if prompt.clickedButton() == analysis_button:
+            self.tabs.setCurrentIndex(1)
+            self.status_label.setText(
+                "Acquired evidence is registered and ready for forensic analysis."
+            )
+            return
+        if prompt.clickedButton() != save_button:
+            return
+
+        destination = QFileDialog.getExistingDirectory(
+            self, "Choose an evidence export folder", str(self.default_export_dir)
+        )
+        if not destination:
+            return
+
+        export_dir = Path(destination) / (
+            f"{case_id}_live_evidence_{uuid.uuid4().hex[:8]}"
+        )
+        try:
+            export_dir.mkdir(parents=True, exist_ok=False)
+            for source in files:
+                atomic_copy_file(source, export_dir / source.name)
+            case = self.case_store.get_case(case_id)
+            case.log(
+                "LIVE_EVIDENCE_EXPORTED",
+                destination=str(export_dir),
+                files=[path.name for path in files],
+            )
+        except (OSError, ValueError) as error:
+            QMessageBox.critical(self, "Evidence Export Failed", str(error))
+            return
+        QMessageBox.information(
+            self, "Evidence Saved", f"Evidence was copied to:\n{export_dir}"
+        )
 
     def _run_live_acquisition(
         self, case_id: str, case_info: dict, profile: str

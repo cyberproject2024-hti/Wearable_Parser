@@ -111,8 +111,8 @@ def test_add_evidence_dialog_intake_context_and_acquisition_types(qtbot, tmp_pat
     assert "2 file(s) selected" in dialog.summary_label.text()
 
     dialog.family.setCurrentText("Fitbit / Google Pixel Watch")
-    dialog.interface.setCurrentIndex(dialog.interface.findData("cloud"))
-    assert dialog.acquisition_detail.currentText() == "App backup"
+    dialog.interface.setCurrentIndex(dialog.interface.findData("network"))
+    assert dialog.acquisition_detail.currentText() == "Device traffic"
     assert not hasattr(dialog, "guidance")
     assert not hasattr(dialog, "provenance")
 
@@ -120,14 +120,14 @@ def test_add_evidence_dialog_intake_context_and_acquisition_types(qtbot, tmp_pat
     values = dialog.values()
     assert values["files"] == [file1, file2]
     assert values["family"] == "Fitbit / Google Pixel Watch"
-    assert values["acquisition_detail"] == "App backup"
+    assert values["acquisition_detail"] == "Device traffic"
     assert values["context"] == "Test case context"
 
     dialog.interface.setCurrentIndex(dialog.interface.findData("network"))
-    assert [dialog.acquisition_detail.itemText(i) for i in range(dialog.acquisition_detail.count())] == [
-        "BLE logs",
-        "Device traffic",
-    ]
+    assert [
+        dialog.acquisition_detail.itemText(i)
+        for i in range(dialog.acquisition_detail.count())
+    ] == ["Device traffic", "BLE logs (.pcap, .pcapng)"]
 
 
 def test_add_evidence_dialog_prefills_case_intake_metadata(qtbot):
@@ -135,8 +135,8 @@ def test_add_evidence_dialog_prefills_case_intake_metadata(qtbot):
         default_timezone="UTC",
         case_metadata={
             "family": "Fitbit / Google Pixel Watch",
-            "interface": "cloud",
-            "acquisition_detail": "App backup + decompiled app",
+            "interface": "network",
+            "acquisition_detail": "BLE logs (.pcap, .pcapng)",
             "context": "Case intake context",
             "tz": "Asia/Kolkata",
         },
@@ -145,8 +145,8 @@ def test_add_evidence_dialog_prefills_case_intake_metadata(qtbot):
 
     values = dialog.values()
     assert values["family"] == "Fitbit / Google Pixel Watch"
-    assert values["interface"] == "cloud"
-    assert values["acquisition_detail"] == "App backup + decompiled app"
+    assert values["interface"] == "network"
+    assert values["acquisition_detail"] == "BLE logs (.pcap, .pcapng)"
     assert values["context"] == "Case intake context"
     assert values["timezone"] == "Asia/Kolkata"
 
@@ -158,8 +158,8 @@ def test_case_management_add_evidence_and_analysis_flow(qtbot, tmp_path, monkeyp
     case.log(
         "intake",
         family="Garmin",
-        interface="cloud",
-        acquisition_detail="App backup",
+        interface="network",
+        acquisition_detail="Device traffic",
         context="Initial case context",
         timezone="Asia/Kolkata",
     )
@@ -189,7 +189,7 @@ def test_case_management_add_evidence_and_analysis_flow(qtbot, tmp_path, monkeyp
             return {
                 "files": [evidence_file],
                 "family": "Fitbit / Google Pixel Watch",
-                "interface": "cloud",
+                "interface": "network",
                 "timezone": "UTC",
                 "provenance_note": "added via test",
             }
@@ -202,7 +202,7 @@ def test_case_management_add_evidence_and_analysis_flow(qtbot, tmp_path, monkeyp
     page.add_evidence_to_selected_case()
     assert dialog_defaults["default_timezone"] == "Asia/Kolkata"
     assert dialog_defaults["case_metadata"]["family"] == "Garmin"
-    assert dialog_defaults["case_metadata"]["acquisition_detail"] == "App backup"
+    assert dialog_defaults["case_metadata"]["acquisition_detail"] == "Device traffic"
     assert dialog_defaults["case_metadata"]["context"] == "Initial case context"
     assert page.evidence_table.rowCount() == 1
     assert page.evidence_table.item(0, 0).text() == "steps.csv"

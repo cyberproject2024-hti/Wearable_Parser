@@ -64,6 +64,7 @@ class AddEvidenceDialog(QDialog):
 
         self.live_acquisition_opt_in = QCheckBox("Live Data Acquisition")
         self.live_acquisition_opt_in.setChecked(False)
+        self.live_acquisition_opt_in.setVisible(False)
         self.live_acquisition_opt_in.setToolTip(
             "Off by default. When selected, the application will ask for authority, "
             "device choice, and confirmation before connecting."
@@ -182,6 +183,10 @@ class AddEvidenceDialog(QDialog):
         interface = self.interface.currentData()
         self.acquisition_detail.clear()
         self.acquisition_detail.addItems(ACQUISITION_SUBTYPES.get(interface, []))
+        is_live = interface == "live"
+        self.live_acquisition_opt_in.setChecked(is_live)
+        self.live_profile.setVisible(is_live)
+        self.live_profile_scope.setVisible(is_live)
 
     def _select_files(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
@@ -249,7 +254,7 @@ class AddEvidenceDialog(QDialog):
 
     def _validate_and_accept(self) -> None:
         if (
-            self.live_acquisition_opt_in.isChecked()
+            self.interface.currentData() == "live"
             and not self.live_profile.currentData()
         ):
             QMessageBox.warning(
@@ -278,7 +283,7 @@ class AddEvidenceDialog(QDialog):
             "acquisition_detail": self.acquisition_detail.currentText(),
             "timezone": self.timezone.currentText(),
             "context": self.context.toPlainText().strip(),
-            "live_data_acquisition": self.live_acquisition_opt_in.isChecked(),
+            "live_data_acquisition": self.interface.currentData() == "live",
             "live_acquisition_profile": self.live_profile.currentData(),
         }
 
