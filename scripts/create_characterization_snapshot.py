@@ -18,7 +18,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from smartwatch_fw import Analyzer, Case  # noqa: E402
-from smartwatch_fw.demo_tools import prepare_fitbit_demo  # noqa: E402
 from smartwatch_fw.insights import build_insights  # noqa: E402
 from smartwatch_fw.report import build_report_model  # noqa: E402
 from smartwatch_fw.report_pdf import build_pdf  # noqa: E402
@@ -71,7 +70,7 @@ def _write_run(name: str, inputs: list[Path], root: Path, case: Case | None = No
     outcome, samples, findings, profile = Analyzer(case, "cloud", TZ).run(inputs)
     meta = {
         "case_id": case.id,
-        "family": "Synthetic characterization" if name != "fitbit_demo" else "Fitbit / Google Pixel Watch",
+        "family": "Synthetic characterization",
         "interface": "cloud",
         "files": [path.name for path in inputs],
         "input_evidence": [
@@ -169,23 +168,6 @@ def main() -> None:
             fixture = synthetic / f"{name}.csv"
             _synthetic_csv(fixture, metrics)
             summary[name] = _write_run(name, [fixture], temp_root / name)
-
-        demo_source = ROOT / "demo_data"
-        demo_case = Case(
-            "CHAR-FITBIT-DEMO", "characterization", "baseline", temp_root / "demo"
-        )
-        _, demo_files, demo_sources, _ = prepare_fitbit_demo(
-            demo_source, demo_case.root / "intake" / "demo_single_participant"
-        )
-        for source in demo_sources:
-            demo_case.add_evidence(source, "cloud")
-        demo_case.log(
-            "demo_single_participant_filter",
-            note="Only records carrying the selected participant identifier were analysed.",
-        )
-        summary["fitbit_demo"] = _write_run(
-            "fitbit_demo", demo_files, temp_root / "fitbit_demo_run", demo_case
-        )
 
     (SNAPSHOT / "manifest.json").write_text(
         json.dumps(

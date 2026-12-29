@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import logging
-import sys
 from typing import Any
 from zoneinfo import available_timezones
 
@@ -34,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from desktop.workers import AnalysisWorker, DemoAnalysisWorker
+from desktop.workers import AnalysisWorker
 from smartwatch_fw import Case, service
 from smartwatch_fw.casestore import CaseStore
 from smartwatch_fw.catalog import ACQUISITION_SUBTYPES, FAMILIES, INTERFACES
@@ -46,29 +45,6 @@ from smartwatch_fw.custody import (
 )
 
 log = logging.getLogger(__name__)
-
-
-def find_demo_dir() -> Path:
-    """Locate demo data in the frozen bundle, source tree, or working directory."""
-    candidates: list[Path] = []
-    if getattr(sys, "frozen", False):
-        bundle_root = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
-        candidates += [
-            bundle_root / "demo_data",
-            Path(sys.executable).resolve().parent / "demo_data",
-        ]
-    candidates += [
-        Path(__file__).resolve().parent.parent.parent / "demo_data",
-        Path(__file__).resolve().parent.parent / "demo_data",
-        Path.cwd() / "demo_data",
-        Path.cwd() / "Wearable_Parser" / "demo_data",
-    ]
-    for candidate in candidates:
-        if candidate.is_dir() and (candidate / "heart_rate.csv").exists():
-            return candidate
-    return candidates[0]
-
-
 class AddEvidenceDialog(QDialog):
     """Dialog allowing examiner to select evidence files/folders/zips and set metadata."""
 
@@ -85,6 +61,33 @@ class AddEvidenceDialog(QDialog):
         case_metadata = case_metadata or {}
 
         layout = QVBoxLayout(self)
+
+        self.live_acquisition_opt_in = QCheckBox("Live Data Acquisition")
+        self.live_acquisition_opt_in.setChecked(False)
+        self.live_acquisition_opt_in.setToolTip(
+            "Off by default. When selected, the application will ask for authority, "
+            "device choice, and confirmation before connecting."
+        )
+        layout.addWidget(self.live_acquisition_opt_in)
+        self.live_profile = QComboBox()
+        self.live_profile.addItem("Select device profile…", "")
+        self.live_profile.addItem("Rooted Android", "rooted_android")
+        self.live_profile.addItem("Non-rooted Android", "non_rooted_android")
+        self.live_profile.addItem("Non-jailbroken iPhone", "non_jailbroken_iphone")
+        self.live_profile.addItem("Jailbroken iPhone", "jailbroken_iphone")
+        self.live_profile.setVisible(False)
+        layout.addWidget(self.live_profile)
+        self.live_acquisition_opt_in.toggled.connect(self.live_profile.setVisible)
+        self.live_profile_scope = QLabel(
+            "Supported live profiles: non-rooted Android and non-jailbroken iPhone. "
+            "Android captures filtered device basics, known smartwatch companion-app "
+            "package IDs, and any public export you select. It does not collect private "
+            "app databases, messages, calls, notifications, accounts, or usage history."
+        )
+        self.live_profile_scope.setWordWrap(True)
+        self.live_profile_scope.setVisible(False)
+        layout.addWidget(self.live_profile_scope)
+        self.live_acquisition_opt_in.toggled.connect(self.live_profile_scope.setVisible)
 
         # File intake section
         files_group = QGroupBox("Evidence Source Files (or Directory / ZIP)")
@@ -245,7 +248,17 @@ class AddEvidenceDialog(QDialog):
             self.summary_label.setText("No files selected.")
 
     def _validate_and_accept(self) -> None:
-        if not self._selected_files:
+        if (
+            self.live_acquisition_opt_in.isChecked()
+            and not self.live_profile.currentData()
+        ):
+            QMessageBox.warning(
+                self,
+                "Device Profile Required",
+                "Select a device profile for live acquisition.",
+            )
+            return
+        if not self._selected_files and not self.live_acquisition_opt_in.isChecked():
             QMessageBox.warning(
                 self,
                 "No Evidence Files",
@@ -265,6 +278,8 @@ class AddEvidenceDialog(QDialog):
             "acquisition_detail": self.acquisition_detail.currentText(),
             "timezone": self.timezone.currentText(),
             "context": self.context.toPlainText().strip(),
+            "live_data_acquisition": self.live_acquisition_opt_in.isChecked(),
+            "live_acquisition_profile": self.live_profile.currentData(),
         }
 
 
@@ -278,6 +293,7 @@ class ResultsViewerWidget(QWidget):
     analysis_ready = Signal(str)
     scope_applied = Signal(str, dict)
     scope_cleared = Signal(str)
+    scope_options_toggled = Signal(str, bool, dict)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -328,7 +344,7 @@ class ResultsViewerWidget(QWidget):
         scope_options_layout = QVBoxLayout(self.scope_options_widget)
         scope_options_layout.setContentsMargins(0, 0, 0, 0)
         self.scope_options_checkbox = QCheckBox(
-            "Add optional participant and date/time details"
+            "Enable participant label and time-window filter"
         )
         self.scope_options_checkbox.setToolTip(
             "Optional: label the report and limit records to a selected time window."
@@ -671,6 +687,28 @@ class ResultsViewerWidget(QWidget):
         self.scope_group.setVisible(enabled)
         if not enabled and self.scoped_analysis_data is not None:
             self._reset_participant_scope()
+        if self.case_id:
+            self.scope_options_toggled.emit(
+                self.case_id,
+                enabled,
+                {
+                    "checked": enabled,
+                    "filter_applied": self.scoped_analysis_data is not None,
+                    "participant_label": self.participant_input.text().strip(),
+                    "start_date": self.scope_start_date_combo.currentText(),
+                    "end_date": self.scope_end_date_combo.currentText(),
+                    "start_time": (
+                        self.scope_start_manual_input.text().strip()
+                        if self.scope_start_time_combo.currentData() == "__manual__"
+                        else self.scope_start_time_combo.currentText()
+                    ),
+                    "end_time": (
+                        self.scope_end_manual_input.text().strip()
+                        if self.scope_end_time_combo.currentData() == "__manual__"
+                        else self.scope_end_time_combo.currentText()
+                    ),
+                },
+            )
 
     def _apply_participant_scope(self) -> None:
         if not self.scope_options_checkbox.isChecked():
@@ -922,7 +960,7 @@ class AnalysisPage(QWidget):
         super().__init__(parent)
         self.case_store = case_store
         self.timezone = timezone
-        self.active_worker: AnalysisWorker | DemoAnalysisWorker | None = None
+        self.active_worker: AnalysisWorker | None = None
         self._current_case_id: str | None = None
 
         layout = QVBoxLayout(self)
@@ -972,6 +1010,50 @@ class AnalysisPage(QWidget):
         self.results_viewer.open_pdf_requested.connect(self.open_pdf_report)
         self.results_viewer.export_pdf_requested.connect(self.export_pdf_report)
         self.results_viewer.export_bundle_requested.connect(self.export_verified_case_bundle)
+        self.results_viewer.scope_options_toggled.connect(
+            self._record_scope_options_toggled
+        )
+        self.results_viewer.scope_applied.connect(self._record_scope_applied)
+        self.results_viewer.scope_cleared.connect(self._record_scope_cleared)
+
+    def _record_scope_options_toggled(
+        self, case_id: str, checked: bool, details: dict
+    ) -> None:
+        try:
+            service.record_custody_action(
+                self.case_store.get_case(case_id),
+                "TRIAGE_WINDOW_TOGGLED",
+                **{
+                    **details,
+                    "checked": checked,
+                    "time_window_enabled": checked,
+                },
+            )
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Custody Log Failed", str(error))
+
+    def _record_scope_applied(self, case_id: str, analysis: dict) -> None:
+        scope = analysis.get("scope", {})
+        try:
+            service.record_custody_action(
+                self.case_store.get_case(case_id),
+                "TRIAGE_WINDOW_APPLIED",
+                start_local=scope.get("start_local", ""),
+                end_local=scope.get("end_local", ""),
+                timezone=scope.get("timezone", self.timezone),
+                participant_label=scope.get("participant_id", ""),
+            )
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Custody Log Failed", str(error))
+
+    def _record_scope_cleared(self, case_id: str) -> None:
+        try:
+            service.record_custody_action(
+                self.case_store.get_case(case_id),
+                "TRIAGE_WINDOW_CLEARED",
+            )
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Custody Log Failed", str(error))
 
     def set_case_store(self, case_store: CaseStore) -> None:
         self.case_store = case_store
@@ -1104,32 +1186,6 @@ class AnalysisPage(QWidget):
         self.active_worker.cancelled.connect(self._on_analysis_cancelled)
         self.active_worker.start()
 
-    def run_fitbit_demo(self) -> None:
-        demo_dir = find_demo_dir()
-        if not demo_dir.exists():
-            QMessageBox.critical(
-                self,
-                "Demo Data Not Found",
-                f"Could not locate demo data directory at:\n{demo_dir}",
-            )
-            return
-
-        self._set_running_state(True)
-        self.status_label.setText("Preparing Fitbit demo case…")
-        self.progress_bar.setValue(0)
-
-        self.active_worker = DemoAnalysisWorker(
-            cases_dir=self.case_store.root,
-            demo_dir=demo_dir,
-            timezone=self.timezone,
-            parent=self,
-        )
-        self.active_worker.progress.connect(self._on_progress)
-        self.active_worker.finished.connect(self._on_analysis_finished)
-        self.active_worker.failed.connect(self._on_analysis_failed)
-        self.active_worker.cancelled.connect(self._on_analysis_cancelled)
-        self.active_worker.start()
-
     def cancel_analysis(self) -> None:
         if self.active_worker and self.active_worker.isRunning():
             self.status_label.setText("Requesting analysis cancellation…")
@@ -1197,15 +1253,30 @@ class AnalysisPage(QWidget):
                 )
             else:
                 html_path = case_path / "report.html"
-                if not html_path.exists():
-                    atomic_write_text(html_path, analysis["html"])
-                    service.record_generated_artifact(
-                        self.case_store.get_case(case_id),
-                        html_path,
-                        analysis["meta"],
-                        action="REPORT_GENERATED",
-                    )
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(html_path.resolve())))
+                atomic_write_text(html_path, analysis["html"])
+                service.record_generated_artifact(
+                    self.case_store.get_case(case_id),
+                    html_path,
+                    analysis["meta"],
+                    action="REPORT_GENERATED",
+                )
+            opened = QDesktopServices.openUrl(
+                QUrl.fromLocalFile(str(html_path.resolve()))
+            )
+            service.record_custody_action(
+                self.case_store.get_case(case_id),
+                "REPORT_OPEN",
+                report_format="HTML",
+                path=str(html_path.resolve()),
+                result="OPENED" if opened else "FAILED",
+                scoped=bool(analysis.get("scope")),
+            )
+            if not opened:
+                QMessageBox.warning(
+                    self,
+                    "Open HTML Report Failed",
+                    "The report was recorded, but the system could not open it.",
+                )
         except Exception as error:
             QMessageBox.critical(self, "Open HTML Report Failed", str(error))
 
@@ -1225,16 +1296,31 @@ class AnalysisPage(QWidget):
                 )
             else:
                 pdf_path = case_path / "report.pdf"
-                if not pdf_path.exists():
-                    pdf_bytes = service.build_pdf_for_analysis(analysis)
-                    atomic_write_bytes(pdf_path, pdf_bytes)
-                    service.record_generated_artifact(
-                        self.case_store.get_case(case_id),
-                        pdf_path,
-                        analysis["meta"],
-                        action="REPORT_GENERATED",
-                    )
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(pdf_path.resolve())))
+                pdf_bytes = service.build_pdf_for_analysis(analysis)
+                atomic_write_bytes(pdf_path, pdf_bytes)
+                service.record_generated_artifact(
+                    self.case_store.get_case(case_id),
+                    pdf_path,
+                    analysis["meta"],
+                    action="REPORT_GENERATED",
+                )
+            opened = QDesktopServices.openUrl(
+                QUrl.fromLocalFile(str(pdf_path.resolve()))
+            )
+            service.record_custody_action(
+                self.case_store.get_case(case_id),
+                "REPORT_OPEN",
+                report_format="PDF",
+                path=str(pdf_path.resolve()),
+                result="OPENED" if opened else "FAILED",
+                scoped=bool(analysis.get("scope")),
+            )
+            if not opened:
+                QMessageBox.warning(
+                    self,
+                    "Open PDF Report Failed",
+                    "The report was recorded, but the system could not open it.",
+                )
         except Exception as error:
             QMessageBox.critical(self, "Open PDF Report Failed", str(error))
 
@@ -1254,15 +1340,14 @@ class AnalysisPage(QWidget):
                 )
             else:
                 pdf_path = case_path / "report.pdf"
-                if not pdf_path.exists():
-                    pdf_bytes = service.build_pdf_for_analysis(analysis)
-                    atomic_write_bytes(pdf_path, pdf_bytes)
-                    service.record_generated_artifact(
-                        self.case_store.get_case(case_id),
-                        pdf_path,
-                        analysis["meta"],
-                        action="REPORT_GENERATED",
-                    )
+                pdf_bytes = service.build_pdf_for_analysis(analysis)
+                atomic_write_bytes(pdf_path, pdf_bytes)
+                service.record_generated_artifact(
+                    self.case_store.get_case(case_id),
+                    pdf_path,
+                    analysis["meta"],
+                    action="REPORT_GENERATED",
+                )
 
             dest, _ = QFileDialog.getSaveFileName(
                 self, "Export PDF Report", f"{case_id}_report.pdf", "PDF Documents (*.pdf)"
@@ -1272,13 +1357,14 @@ class AnalysisPage(QWidget):
                 export_hash, export_size = sha256_file(dest)
                 case = self.case_store.get_case(case_id)
                 if case.verify():
-                    case.log(
-                        "EXPORT",
+                    service.record_custody_action(
+                        case,
+                        "REPORT_PDF_DOWNLOADED",
                         artifact_id=Path(dest).name,
                         artifact_sha256=export_hash,
                         path=str(Path(dest).resolve()),
                         bytes=export_size,
-                        export_type="report",
+                        result="DOWNLOADED",
                     )
                 else:
                     log.warning(

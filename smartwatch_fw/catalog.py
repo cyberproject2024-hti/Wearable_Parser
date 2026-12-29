@@ -1,13 +1,13 @@
 """Wearable catalogue and acquisition categories."""
 INTERFACES = {
  "device": ("Extracted Data", "Structured wearable data exports and archives.",
-            ".csv · .xlsx · .zip · .tar · JSON health/activity exports", []),
+            ".csv · .xlsx · .db / .sqlite · .zip · .tar · JSON health/activity exports", []),
  "cloud": ("Companion app data", "App backup, decompiled app, or both.",
            "App backup · Decompiled app · App backup + decompiled app", []),
  "network": ("Network logs", "Previously captured BLE or device-traffic logs.",
             "BLE logs · Device traffic (.pcap/.pcapng)", []),
- "other": ("Others", "Other evidence files; unsupported formats are recorded without stopping the case workflow.",
-           "Any file type", []),
+ "live": ("Live Data Acquisition", "Explicitly opt in to an authorised, local device acquisition.",
+          "Android ADB or iPhone encrypted logical backup", []),
 }
 ACQUISITION_SUBTYPES = {
     "device": [
@@ -16,6 +16,7 @@ ACQUISITION_SUBTYPES = {
         "ZIP archive",
         "TAR archive",
         "JSON health/activity export",
+        "SQLite database (.db)",
     ],
     "cloud": [
         "App backup",
@@ -23,7 +24,7 @@ ACQUISITION_SUBTYPES = {
         "App backup + decompiled app",
     ],
     "network": ["BLE logs", "Device traffic"],
-    "other": ["Other artefact"],
+    "live": ["Connect your device"],
 }
 # family: (type, examples, companion app, device route, cloud route, network route)
 FAMILIES = {
@@ -48,9 +49,14 @@ FAMILIES = {
  "Casio G-Shock / Pro Trek": ("sports watch", "G-Shock Move, GBD", "Casio Watches", "None", "App export", "Android HCI snoop"),
  "Children's GPS watches": ("GPS tracker watch", "Various ODM brands", "Vendor app / SMS", "SIM card / SD card in some", "Vendor cloud (location history)", "Cellular/MQTT traffic to vendor servers"),
  "BLE heart-rate strap / generic sensor": ("sensor", "Polar H10, Wahoo TICKR, others", "Any", "None", "App export", "Standard BLE Heart Rate Service decodes directly"),
- "Unknown / other wearable": ("unknown", "-", "-", "Use 'Other' interface", "Use 'Other' interface", "Use 'Other' interface"),
+ "Unknown / other wearable": ("unknown", "-", "-", "Use 'Extracted Data' or 'Live Data Acquisition'", "Use 'Extracted Data' or 'Live Data Acquisition'", "Use 'Extracted Data' or 'Live Data Acquisition'"),
 }
 def family_rows():
     return [{"Wearable family": k, "Type": v[0], "Examples": v[1], "Companion app": v[2]} for k, v in FAMILIES.items()]
 def family_route(family, iface):
-    v = FAMILIES[family]; return {"device": v[3], "cloud": v[4], "network": v[5]}.get(iface, "Any file type is accepted")
+    v = FAMILIES[family]; return {
+        "device": v[3],
+        "cloud": v[4],
+        "network": v[5],
+        "live": "Requires explicit opt-in, legal authority confirmation, device inspection, and a separate proceed confirmation",
+    }.get(iface, "Any file type is accepted")

@@ -5,7 +5,6 @@ from pathlib import Path
 import shutil as file_shutil
 import numpy as np, pytest
 from smartwatch_fw import Case, Analyzer, build_report
-from smartwatch_fw.demo_tools import prepare_fitbit_demo
 from smartwatch_fw.explain import diagnose
 
 
@@ -509,23 +508,6 @@ def test_missing_tshark_is_reported_as_missing_engine(tmp_path, monkeypatch):
     assert samples.empty
     assert outcome["errors"][0]["rule"] == "tool_missing"
 
-
-DEMO = Path(__file__).parents[1] / "demo_data"
-@pytest.mark.skipif(not DEMO.exists(), reason="demo_data missing")
-def test_real_fitbit_demo_and_pdf():
-    from smartwatch_fw.report_pdf import build_pdf
-    case = Case("T-demo", "t", "ref", tempfile.mkdtemp())
-    participant_id, files, source_paths, excluded = prepare_fitbit_demo(
-        DEMO, case.root / "intake" / "demo_single_participant"
-    )
-    o, S, F, p = Analyzer(case, "cloud", "UTC").run(files)
-    assert participant_id
-    assert source_paths and excluded
-    assert len(S) > 0
-    assert o["overall"]["status"] == "HUMAN_METRICS_AVAILABLE"
-    assert "heart_rate" not in set(S.metric)
-    assert "rest_onset" not in p["metrics"]                       # watch-off periods must NOT be reported as a rest pattern
-    assert build_pdf(case, S, F, p, o, "UTC", {"family": "x", "interface": "cloud", "files": []})[:4] == b"%PDF"
 
 def test_multi_person_csv_preserves_participant_ids_without_merging_records(tmp_path):
     f = tmp_path / "heartrate_all.csv"

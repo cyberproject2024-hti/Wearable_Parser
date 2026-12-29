@@ -109,6 +109,66 @@ class Case:
         self._prev_hash = record["entry_hash"]
         return record
 
+    def check_evidence_integrity(self, phase: str) -> dict[str, Any]:
+        """Re-hash registered source and preserved files and record each result."""
+        results = []
+        checked_paths = set()
+        for item in self.evidence.values():
+            expected = item.get("sha256")
+            stored_path = item.get("stored_path")
+            if not stored_path and expected:
+                stored_path = self.root / "evidence" / str(expected)
+            candidates = (
+                ("source", item.get("source_path") or item.get("path")),
+                ("preserved", stored_path),
+            )
+            for location, raw_path in candidates:
+                if not raw_path:
+                    continue
+                path = Path(raw_path)
+                path_key = str(path.resolve())
+                if path_key in checked_paths:
+                    continue
+                checked_paths.add(path_key)
+                actual = None
+                size = None
+                error = None
+                if not path.is_file():
+                    result = "MISSING"
+                else:
+                    try:
+                        actual, size = sha256_file(path)
+                        result = "UNCHANGED" if actual == expected else "CHANGED"
+                    except OSError as failure:
+                        result = "CHECK_FAILED"
+                        error = str(failure)
+                self.log(
+                    "EVIDENCE_HASH_CHECK",
+                    artifact_id=item.get("name") or str(expected or path.name),
+                    artifact_sha256=actual,
+                    phase=phase,
+                    result=result,
+                    check_location=location,
+                    path=str(path.resolve()),
+                    expected_sha256=expected,
+                    actual_sha256=actual,
+                    bytes=size,
+                    error=error,
+                )
+                results.append(result)
+
+        if not results:
+            status = "NO_EVIDENCE"
+        elif "CHANGED" in results:
+            status = "CHANGED"
+        elif "CHECK_FAILED" in results:
+            status = "CHECK_FAILED"
+        elif "MISSING" in results:
+            status = "MISSING"
+        else:
+            status = "UNCHANGED"
+        return {"result": status, "checked": len(results)}
+
     def add_evidence(self, path: str | Path, surface: str = "other",
                      derived_from: str | None = None) -> dict[str, Any]:
         """Register evidence and preserve a read-only content-addressed copy."""
@@ -139,6 +199,23 @@ class Case:
                     f"Evidence changed after ingest: {p.name} "
                     f"(expected {existing.get('sha256')}, found {digest})."
                 )
+            integrity = self.check_evidence_integrity("evidence_re_registration")
+            if integrity["result"] != "UNCHANGED":
+                raise EvidenceIntegrityError(
+                    f"Registered evidence failed its hash check: {p.name} "
+                    f"({integrity['result']})."
+                )
+            self.log(
+                "EVIDENCE_ADDED",
+                artifact_id=existing.get("sha256"),
+                artifact_sha256=digest,
+                name=p.name,
+                source_path=resolved,
+                stored_path=existing.get("stored_path"),
+                evidence_integrity=integrity["result"],
+                evidence_checked=integrity["checked"],
+                re_registered=True,
+            )
             return existing
 
         stored_path = self.root / "evidence" / digest
@@ -201,6 +278,7 @@ class Case:
             sha256=digest,
             derived_from=item.get("derived_from"),
         )
+        integrity = self.check_evidence_integrity("evidence_upload")
         self.log(
             "EVIDENCE_ADDED",
             artifact_id=digest,
@@ -208,6 +286,8 @@ class Case:
             name=p.name,
             source_path=resolved,
             stored_path=str(stored_path.resolve()),
+            evidence_integrity=integrity["result"],
+            evidence_checked=integrity["checked"],
         )
         return item
 

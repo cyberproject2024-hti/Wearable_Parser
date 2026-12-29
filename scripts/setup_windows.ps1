@@ -28,7 +28,7 @@ if (-not (Test-Path $frameworkPython)) {
     }
 }
 
-& $frameworkPython -m pip install -r (Join-Path $repoRoot "requirements-desktop.txt")
+& $frameworkPython -m pip install -r (Join-Path $repoRoot "requirements.txt")
 if ($LASTEXITCODE -ne 0) {
     throw "Could not install Wearable Parser framework dependencies."
 }

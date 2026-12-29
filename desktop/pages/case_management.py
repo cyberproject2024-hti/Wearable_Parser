@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -39,9 +40,9 @@ from smartwatch_fw.custody import (
 from desktop.pages.analysis_page import (
     AddEvidenceDialog,
     ResultsViewerWidget,
-    find_demo_dir,
 )
-from desktop.workers import AnalysisWorker, DemoAnalysisWorker
+from desktop.custody_log import format_custody_activity
+from desktop.workers import AnalysisWorker
 from smartwatch_fw import Case, service
 from smartwatch_fw.casestore import CaseStore
 from smartwatch_fw.catalog import ACQUISITION_SUBTYPES, FAMILIES, INTERFACES
@@ -118,7 +119,7 @@ class CaseManagementPage(QWidget):
         self.timezone = timezone
         self.default_export_dir = Path.home() / "Documents"
         self.temporary_dir = self.case_store.root.parent / "tmp"
-        self.active_worker: AnalysisWorker | DemoAnalysisWorker | None = None
+        self.active_worker: AnalysisWorker | None = None
         self._scope_preference_case_id: str | None = None
         self._participant_scope_requested = False
 
@@ -283,11 +284,11 @@ class CaseManagementPage(QWidget):
             self.export_verified_case_bundle
         )
         self.results_viewer.analysis_ready.connect(self._on_analysis_ready)
-        self.results_viewer.scope_options_checkbox.toggled.connect(
-            self._remember_participant_scope
-        )
         self.results_viewer.scope_applied.connect(self._on_scope_applied)
         self.results_viewer.scope_cleared.connect(self._on_scope_cleared)
+        self.results_viewer.scope_options_toggled.connect(
+            self._on_scope_options_toggled
+        )
 
         self.refresh()
 
@@ -436,14 +437,43 @@ class CaseManagementPage(QWidget):
             for column, value in enumerate(values):
                 self.custody_table.setItem(row, column, QTableWidgetItem(value))
 
-    def _on_scope_applied(self, case_id: str, _analysis: dict[str, Any]) -> None:
+    def _on_scope_options_toggled(
+        self, case_id: str, checked: bool, details: dict[str, Any]
+    ) -> None:
+        self._scope_preference_case_id = case_id
+        self._participant_scope_requested = checked
+        try:
+            service.record_custody_action(
+                self.case_store.get_case(case_id),
+                "TRIAGE_WINDOW_TOGGLED",
+                **{
+                    **details,
+                    "checked": checked,
+                    "time_window_enabled": checked,
+                },
+            )
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Custody Log Failed", str(error))
+        self._refresh_custody_table(case_id)
+
+    def _on_scope_applied(self, case_id: str, analysis: dict[str, Any]) -> None:
         if self.results_viewer.case_id != case_id:
             return
+        scope = analysis.get("scope", {})
+        try:
+            service.record_custody_action(
+                self.case_store.get_case(case_id),
+                "TRIAGE_WINDOW_APPLIED",
+                start_local=scope.get("start_local", ""),
+                end_local=scope.get("end_local", ""),
+                timezone=scope.get("timezone", self.timezone),
+                participant_label=scope.get("participant_id", ""),
+            )
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Custody Log Failed", str(error))
+        self._refresh_custody_table(case_id)
         self.tabs.setTabEnabled(2, True)
         self.tabs.setCurrentIndex(2)
-
-    def _remember_participant_scope(self, checked: bool) -> None:
-        self._participant_scope_requested = checked
 
     def _on_analysis_ready(self, case_id: str) -> None:
         if self.results_viewer.case_id == case_id:
@@ -457,6 +487,14 @@ class CaseManagementPage(QWidget):
     def _on_scope_cleared(self, case_id: str) -> None:
         if self.results_viewer.case_id != case_id:
             return
+        try:
+            service.record_custody_action(
+                self.case_store.get_case(case_id),
+                "TRIAGE_WINDOW_CLEARED",
+            )
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Custody Log Failed", str(error))
+        self._refresh_custody_table(case_id)
         self.tabs.setTabEnabled(2, True)
         self.tabs.setCurrentIndex(1)
 
@@ -489,8 +527,37 @@ class CaseManagementPage(QWidget):
             return
 
         values = dialog.values()
-        files = values["files"]
+        files = list(values["files"])
+        live_result = None
+        if values.get("live_data_acquisition", False):
+            live_files, live_result = self._run_live_acquisition(
+                case_id, case_info, values.get("live_acquisition_profile", "")
+            )
+            if live_result is None:
+                return
+            files.extend(live_files)
+            if live_result.status.value not in {"ready", "partial"}:
+                QMessageBox.warning(
+                    self,
+                    "Live Acquisition",
+                    f"{live_result.status.value.upper()}: {live_result.message}",
+                )
         if not files:
+            if live_result is not None:
+                try:
+                    case = self.case_store.get_case(case_id)
+                    case.log(
+                        "LIVE_ACQUISITION_RESULT",
+                        profile=values.get("live_acquisition_profile"),
+                        status=live_result.status.value,
+                        partial=live_result.partial,
+                        message=live_result.message,
+                        files=[],
+                        details=live_result.details,
+                    )
+                    self.refresh()
+                except (OSError, ValueError) as error:
+                    QMessageBox.critical(self, "Custody Log Failed", str(error))
             return
 
         try:
@@ -513,11 +580,26 @@ class CaseManagementPage(QWidget):
             case.log(
                 "intake",
                 family=values["family"],
-                interface=values["interface"],
+                interface=(
+                    "live"
+                    if live_result is not None and not values["files"]
+                    else values["interface"]
+                ),
                 acquisition_detail=values.get("acquisition_detail", ""),
                 context=values.get("context", values.get("provenance_note", "")),
                 timezone=values["timezone"],
             )
+            if live_result is not None:
+                case.log(
+                    "LIVE_ACQUISITION_RESULT",
+                    profile=values.get("live_acquisition_profile"),
+                    status=live_result.status.value,
+                    partial=live_result.partial,
+                    message=live_result.message,
+                    files=[path.name for path in live_result.files],
+                    sha256=live_result.sha256,
+                    details=live_result.details,
+                )
             self.timezone = values["timezone"]
             QMessageBox.information(
                 self,
@@ -527,6 +609,220 @@ class CaseManagementPage(QWidget):
             self.refresh()
         except Exception as error:
             QMessageBox.critical(self, "Add Evidence Failed", str(error))
+
+    def _run_live_acquisition(
+        self, case_id: str, case_info: dict, profile: str
+    ) -> tuple[list[Path], Any | None]:
+        from live_acquisition.models import AcquisitionResult, DeviceStatus
+        from live_acquisition.service import validate_acquisition_profile
+
+        authority, accepted = QInputDialog.getText(
+            self,
+            "Legal authority or consent",
+            "Enter the authority/consent reference for this acquisition:",
+            text=str(case_info.get("authority") or ""),
+        )
+        authority = authority.strip()
+        if not accepted or not authority:
+            QMessageBox.information(
+                self, "Live Acquisition", "An authority/consent reference is required."
+            )
+            return [], None
+        consent = QMessageBox.question(
+            self,
+            "Confirm legal authority",
+            "I confirm I have legal authority or the device owner's informed consent "
+            "to acquire data from the selected device.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if consent != QMessageBox.StandardButton.Yes:
+            return [], None
+
+        try:
+            case = self.case_store.get_case(case_id)
+            case.log(
+                "LIVE_ACQUISITION_AUTHORITY_CONFIRMED",
+                authority_reference=authority,
+                consent_confirmed=True,
+            )
+        except (OSError, ValueError) as error:
+            QMessageBox.critical(self, "Custody Log Failed", str(error))
+            return [], None
+
+        if profile == "rooted_android":
+            return [], AcquisitionResult(
+                DeviceStatus.UNSUPPORTED,
+                "Rooted Android acquisition is not implemented; no root or su commands are run.",
+            )
+        if profile == "jailbroken_iphone":
+            return [], AcquisitionResult(
+                DeviceStatus.UNSUPPORTED,
+                "Jailbroken iPhone filesystem acquisition is not implemented.",
+            )
+
+        from live_acquisition.audit import AcquisitionAuditLog
+        from live_acquisition.policy import assess_device
+        from live_acquisition.service import (
+            acquire_device,
+            discover_devices,
+            list_exports,
+        )
+
+        platform_id = (
+            "android"
+            if profile in {"rooted_android", "non_rooted_android"}
+            else "ios"
+        )
+        platform = "Android" if platform_id == "android" else "iPhone"
+        audit = AcquisitionAuditLog(case.root / "live_acquisition.jsonl")
+        try:
+            devices = discover_devices(platform_id, audit)
+        except (ImportError, OSError, RuntimeError, ValueError) as error:
+            QMessageBox.warning(self, "Device Discovery Failed", str(error))
+            return [], None
+        if not devices:
+            QMessageBox.information(
+                self,
+                "No Device Found",
+                f"No {platform} device was detected. Check the cable, trust, and permissions.",
+            )
+            return [], None
+
+        labels = [
+            f"{device.model} — {device.device_id} — OS {device.os_version}"
+            for device in devices
+        ]
+        label, accepted = QInputDialog.getItem(
+            self, "Select connected device", "Device", labels, 0, False
+        )
+        if not accepted:
+            return [], None
+        device = devices[labels.index(label)]
+        try:
+            validate_acquisition_profile(device, profile)
+        except ValueError as error:
+            return [], AcquisitionResult(DeviceStatus.UNSUPPORTED, str(error))
+        assessment = assess_device(device)
+        export_names: list[str] = []
+        if platform_id == "android":
+            try:
+                exports = list_exports(device, audit)
+            except (ImportError, OSError, RuntimeError, ValueError) as error:
+                QMessageBox.warning(self, "Device Inspection Failed", str(error))
+                return [], None
+            export_names = [entry["name"] for entry in exports]
+
+        capabilities = (
+            "\n".join(f"Can acquire: {value}" for value in assessment.can_acquire)
+            or "Can acquire: none"
+        )
+        limitations = "\n".join(
+            f"Cannot acquire: {value}" for value in assessment.cannot_acquire
+        )
+        if export_names:
+            capabilities += "\n\nUser-visible exports found:\n" + "\n".join(export_names)
+        details = (
+            f"Status: {assessment.status.value.upper()}\n"
+            f"Device: {device.model}\nOS: {device.os_version}\n"
+            f"Trusted: {device.trusted}; locked: {device.locked}; "
+            f"rooted: {device.rooted}; jailbroken: {device.jailbroken}\n"
+            f"Encrypted backup enabled: {device.properties.get('backup_encryption', 'not applicable')}\n"
+            f"{assessment.reason}\n\n{capabilities}\n\n{limitations}"
+        )
+        QMessageBox.information(self, "Acquisition scope", details)
+        if assessment.status in {
+            DeviceStatus.UNSUPPORTED,
+            DeviceStatus.DENIED,
+            DeviceStatus.DISCONNECTED,
+        }:
+            return [], AcquisitionResult(assessment.status, assessment.reason)
+
+        selected_exports: list[str] = []
+        if platform_id == "android":
+            export_options = ["Device/app context only", *export_names]
+            export_name, accepted = QInputDialog.getItem(
+                self,
+                "Select vendor export",
+                "Choose a public export or collect filtered device/app context",
+                export_options,
+                0,
+                False,
+            )
+            if not accepted:
+                return [], None
+            if export_name != "Device/app context only":
+                selected_exports = [export_name]
+
+        proceed = QMessageBox.question(
+            self,
+            "Proceed with acquisition?",
+            "Proceed with this read-only acquisition? No device settings will be changed.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if proceed != QMessageBox.StandardButton.Yes:
+            audit.record("ACQUISITION_DECLINED", device_id=device.device_id)
+            return [], None
+
+        password = None
+        if platform_id == "ios":
+            password, accepted = QInputDialog.getText(
+                self,
+                "Encrypted backup password",
+                "Enter the existing iPhone backup password (never logged):",
+                QLineEdit.EchoMode.Password,
+            )
+            if not accepted or not password:
+                QMessageBox.information(
+                    self,
+                    "Acquisition Cancelled",
+                    "An encrypted-backup password is required; no password was logged.",
+                )
+                return [], None
+
+        from tempfile import TemporaryDirectory
+
+        try:
+            audit.record(
+                "ACQUISITION_CONFIRMED",
+                platform=platform_id,
+                profile=profile,
+                device_id=device.device_id,
+                model=device.model,
+                os_version=device.os_version,
+            )
+            with TemporaryDirectory(prefix="wearable-live-", dir=str(case.root)) as staging:
+                result = acquire_device(
+                    device,
+                    staging,
+                    audit,
+                    password=password,
+                    selected_exports=selected_exports,
+                    profile=profile,
+                )
+                copied = []
+                intake_dir = case.root / "intake"
+                intake_dir.mkdir(exist_ok=True)
+                acquisition_id = uuid.uuid4().hex[:12]
+                for index, source in enumerate(result.files):
+                    dest = intake_dir / f"LIVE_{acquisition_id}_{index:04d}_{source.name}"
+                    atomic_copy_file(source, dest)
+                    copied.append(dest)
+                if password is not None:
+                    password = ""
+                return copied, result
+        except (OSError, RuntimeError, ValueError) as error:
+            if password is not None:
+                password = ""
+            message = (
+                f"iPhone acquisition failed ({type(error).__name__}); "
+                "the backup password was not logged."
+                if platform_id == "ios"
+                else str(error)
+            )
+            QMessageBox.critical(self, "Live Acquisition Failed", message)
+            return [], None
 
     def run_analysis_on_selected_case(self) -> None:
         case_id = self.selected_case_id()
@@ -578,33 +874,6 @@ class CaseManagementPage(QWidget):
         self.active_worker.cancelled.connect(self._on_worker_cancelled)
         self.active_worker.start()
 
-    def run_fitbit_demo(self) -> None:
-        demo_dir = find_demo_dir()
-        if not demo_dir.exists():
-            QMessageBox.critical(
-                self,
-                "Demo Data Not Found",
-                f"Could not locate demo data directory at:\n{demo_dir}",
-            )
-            return
-
-        self._set_running_state(True)
-        self.tabs.setCurrentIndex(1)
-        self.status_label.setText("Preparing 1-click Fitbit demo…")
-        self.progress_bar.setValue(0)
-
-        self.active_worker = DemoAnalysisWorker(
-            cases_dir=self.case_store.root,
-            demo_dir=demo_dir,
-            timezone=self.timezone,
-            parent=self,
-        )
-        self.active_worker.progress.connect(self._on_worker_progress)
-        self.active_worker.finished.connect(self._on_demo_finished)
-        self.active_worker.failed.connect(self._on_worker_failed)
-        self.active_worker.cancelled.connect(self._on_worker_cancelled)
-        self.active_worker.start()
-
     def cancel_analysis(self) -> None:
         if self.active_worker and self.active_worker.isRunning():
             self.status_label.setText("Cancelling analysis…")
@@ -626,25 +895,6 @@ class CaseManagementPage(QWidget):
         case_id = analysis.get("meta", {}).get("case_id") or self.selected_case_id()
         self.refresh(skip_analysis_for=case_id)
         if case_id:
-            self.results_viewer.set_analysis(case_id, analysis)
-
-    def _on_demo_finished(self, analysis: dict[str, Any]) -> None:
-        self._set_running_state(False)
-        self.progress_bar.setValue(100)
-        integrity = analysis.get("meta", {}).get("custody_summary", {}).get(
-            "integrity_status", "UNAVAILABLE"
-        )
-        self.integrity_label.setText(f"Integrity status: {integrity}")
-        self.status_label.setText("Fitbit demo analysis completed.")
-        case_id = analysis.get("meta", {}).get("case_id")
-        self.refresh()
-        if case_id:
-            # Select new demo case in table
-            for row in range(self.case_table.rowCount()):
-                item = self.case_table.item(row, 0)
-                if item and item.text() == case_id:
-                    self.case_table.selectRow(row)
-                    break
             self.results_viewer.set_analysis(case_id, analysis)
 
     def _on_worker_failed(self, error: str) -> None:
@@ -684,18 +934,29 @@ class CaseManagementPage(QWidget):
             return
         try:
             verification = self.case_store.verify_chain(case_id)
+            integrity = {"result": "NOT_CHECKED", "checked": 0}
+            if verification.valid:
+                integrity = service.record_custody_action(
+                    self.case_store.get_case(case_id),
+                    "MANUAL_VERIFICATION",
+                    valid=True,
+                    entries_checked=verification.entries_checked,
+                    head_hash=verification.head_hash,
+                    verification_source="case_management",
+                )
+                verification = self.case_store.verify_chain(case_id)
+            events = self.case_store.custody(case_id)
         except (OSError, ValueError) as error:
             QMessageBox.critical(self, "Verification failed", str(error))
             return
+
+        activity = format_custody_activity(events)
         if verification.valid:
-            case = self.case_store.get_case(case_id)
-            case.log(
-                "MANUAL_VERIFICATION",
-                valid=True,
-                entries_checked=verification.entries_checked,
-                head_hash=verification.head_hash,
+            message = (
+                "Custody chain is valid.\n"
+                f"Evidence hashes: {integrity['result']} "
+                f"({integrity['checked']} file checks)."
             )
-            message = "Custody chain is valid."
             icon = QMessageBox.Icon.Information
         else:
             message = (
@@ -709,6 +970,11 @@ class CaseManagementPage(QWidget):
                 verification.first_broken_sequence,
                 verification.reason,
             )
+        message += (
+            f"\n\nRecent activity (UTC):\n{activity}\n\n"
+            "Evidence hashes are recalculated when tracked actions are logged. "
+            "The local hash chain is not an external timestamp proof."
+        )
         QMessageBox(icon, "Verify custody chain", message, parent=self).exec()
         self._refresh_custody_table(case_id)
 
@@ -766,15 +1032,30 @@ class CaseManagementPage(QWidget):
                 )
             else:
                 html_path = case_path / "report.html"
-                if not html_path.exists():
-                    atomic_write_text(html_path, analysis["html"])
-                    service.record_generated_artifact(
-                        self.case_store.get_case(case_id),
-                        html_path,
-                        analysis["meta"],
-                        action="REPORT_GENERATED",
-                    )
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(html_path.resolve())))
+                atomic_write_text(html_path, analysis["html"])
+                service.record_generated_artifact(
+                    self.case_store.get_case(case_id),
+                    html_path,
+                    analysis["meta"],
+                    action="REPORT_GENERATED",
+                )
+            opened = QDesktopServices.openUrl(
+                QUrl.fromLocalFile(str(html_path.resolve()))
+            )
+            service.record_custody_action(
+                self.case_store.get_case(case_id),
+                "REPORT_OPEN",
+                report_format="HTML",
+                path=str(html_path.resolve()),
+                result="OPENED" if opened else "FAILED",
+                scoped=bool(analysis.get("scope")),
+            )
+            if not opened:
+                QMessageBox.warning(
+                    self,
+                    "Open HTML Report Failed",
+                    "The report was recorded, but the system could not open it.",
+                )
         except Exception as error:
             QMessageBox.critical(self, "Open HTML Report Failed", str(error))
 
@@ -796,16 +1077,31 @@ class CaseManagementPage(QWidget):
                 )
             else:
                 pdf_path = case_path / "report.pdf"
-                if not pdf_path.exists():
-                    pdf_bytes = service.build_pdf_for_analysis(analysis)
-                    atomic_write_bytes(pdf_path, pdf_bytes)
-                    service.record_generated_artifact(
-                        self.case_store.get_case(case_id),
-                        pdf_path,
-                        analysis["meta"],
-                        action="REPORT_GENERATED",
-                    )
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(pdf_path.resolve())))
+                pdf_bytes = service.build_pdf_for_analysis(analysis)
+                atomic_write_bytes(pdf_path, pdf_bytes)
+                service.record_generated_artifact(
+                    self.case_store.get_case(case_id),
+                    pdf_path,
+                    analysis["meta"],
+                    action="REPORT_GENERATED",
+                )
+            opened = QDesktopServices.openUrl(
+                QUrl.fromLocalFile(str(pdf_path.resolve()))
+            )
+            service.record_custody_action(
+                self.case_store.get_case(case_id),
+                "REPORT_OPEN",
+                report_format="PDF",
+                path=str(pdf_path.resolve()),
+                result="OPENED" if opened else "FAILED",
+                scoped=bool(analysis.get("scope")),
+            )
+            if not opened:
+                QMessageBox.warning(
+                    self,
+                    "Open PDF Report Failed",
+                    "The report was recorded, but the system could not open it.",
+                )
         except Exception as error:
             QMessageBox.critical(self, "Open PDF Report Failed", str(error))
 
@@ -827,15 +1123,14 @@ class CaseManagementPage(QWidget):
                 )
             else:
                 pdf_path = case_path / "report.pdf"
-                if not pdf_path.exists():
-                    pdf_bytes = service.build_pdf_for_analysis(analysis)
-                    atomic_write_bytes(pdf_path, pdf_bytes)
-                    service.record_generated_artifact(
-                        self.case_store.get_case(case_id),
-                        pdf_path,
-                        analysis["meta"],
-                        action="REPORT_GENERATED",
-                    )
+                pdf_bytes = service.build_pdf_for_analysis(analysis)
+                atomic_write_bytes(pdf_path, pdf_bytes)
+                service.record_generated_artifact(
+                    self.case_store.get_case(case_id),
+                    pdf_path,
+                    analysis["meta"],
+                    action="REPORT_GENERATED",
+                )
 
             dest, _ = QFileDialog.getSaveFileName(
                 self,
@@ -848,13 +1143,14 @@ class CaseManagementPage(QWidget):
                 export_hash, export_size = sha256_file(dest)
                 case = self.case_store.get_case(case_id)
                 if case.verify():
-                    case.log(
-                        "EXPORT",
+                    service.record_custody_action(
+                        case,
+                        "REPORT_PDF_DOWNLOADED",
                         artifact_id=Path(dest).name,
                         artifact_sha256=export_hash,
                         path=str(Path(dest).resolve()),
                         bytes=export_size,
-                        export_type="report",
+                        result="DOWNLOADED",
                     )
                 else:
                     log.warning(

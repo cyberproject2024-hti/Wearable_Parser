@@ -1,4 +1,0 @@
--c constraints.txt
--r requirements-desktop.txt
-pytest
-pytest-qt

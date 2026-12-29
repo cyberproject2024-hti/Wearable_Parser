@@ -19,7 +19,6 @@ from .custody import (
     set_read_only,
     sha256_file,
 )
-from .demo_tools import prepare_fitbit_demo
 from .insights import build_insights
 from .profile import build_profile, build_report_headline
 from .report import build_report, build_report_model
@@ -67,6 +66,20 @@ def record_generated_artifact(case, path, meta, action):
         bytes=size,
     )
     return digest
+
+
+def record_custody_action(case, action, **details):
+    """Re-check registered evidence and append a hash-chained user-action event."""
+    integrity = case.check_evidence_integrity(str(action))
+    case.log(
+        action,
+        **{
+            **details,
+            "evidence_integrity": integrity["result"],
+            "evidence_checked": integrity["checked"],
+        },
+    )
+    return integrity
 
 
 def _registered_inputs(case, files):
@@ -174,36 +187,18 @@ def _verify_inputs(case, registered, phase, working_files=()):
         )
 
 
-def prepare_demo_case(cases_dir: str | Path, demo_dir: str | Path):
-    store = CaseStore(cases_dir)
-    case = store.create_case(
-        examiner="demo",
-        authority="DEMO - public Kaggle FitBit Fitness Tracker Data (CC0)",
-    )
-    participant_id, files, source_paths, excluded_paths = prepare_fitbit_demo(
-        demo_dir, case.root / "intake" / "demo_single_participant"
-    )
-    source_files = [str(path) for path in source_paths]
-    for source in source_files:
-        case.add_evidence(source, "cloud")
-    case.log(
-        "demo_single_participant_filter",
-        participant_id=participant_id,
-        source_files=source_files,
-        derived_files=[str(path) for path in files],
-        excluded_files=[
-            {"path": str(path), "reason": "participant identifier unavailable"}
-            for path in excluded_paths
-        ],
-        note="Only records carrying the selected participant identifier were analysed.",
-    )
-    return case, participant_id, files, source_paths, excluded_paths
-
-
 def run_analysis(case, files, family, interface, timezone, progress=None,
                  should_cancel: Callable[[], bool] | None = None):
     files = [Path(path) for path in files]
     registered = _registered_inputs(case, files)
+    record_custody_action(
+        case,
+        "ANALYSIS_STARTED",
+        files=[source.name for source, _, _ in registered],
+        family=family,
+        interface=interface,
+        timezone=timezone,
+    )
     _verify_inputs(case, registered, "before_analysis")
 
     working_files = []
@@ -329,7 +324,11 @@ def run_analysis(case, files, family, interface, timezone, progress=None,
         record_generated_artifact(
             case, report_path, meta, action="REPORT_GENERATED"
         )
-    case.log("analysis_complete", status=meta["status"])
+    record_custody_action(
+        case,
+        "analysis_complete",
+        status=meta["status"],
+    )
     return meta
 
 
@@ -385,7 +384,7 @@ def build_participant_window_analysis(
     start: str,
     end: str,
 ) -> dict:
-    """Build a report and dashboard view scoped to one participant and time window."""
+    """Build a report scoped to the selected time window and labeled by the user."""
     timezone = analysis["timezone"]
     participant_id = str(participant_id).strip()
     if not participant_id:
@@ -432,17 +431,13 @@ def build_participant_window_analysis(
         if "artifact" in samples.columns
         else {}
     )
-    if evidence_has_participant_ids:
-        selected &= samples["participant_id"].astype("string").str.strip().eq(participant_id)
     scoped_samples = samples.loc[selected].copy().reset_index(drop=True)
     findings = analysis["findings"].copy()
     profile = build_profile(scoped_samples, findings, timezone)
     outcome = deepcopy(analysis["outcome"])
-    participant_text = (
-        f"user-designated participant ID {participant_id}"
-        if evidence_has_participant_ids
-        else "the supplied ID is a label; the evidence contains no participant identifiers"
-    )
+    participant_text = f"user-designated participant ID {participant_id} (report label only; not matched against evidence)"
+    if not evidence_has_participant_ids:
+        participant_text += "; the evidence contains no participant identifiers"
     scope_headline = {
         "participant_text": participant_text,
     }

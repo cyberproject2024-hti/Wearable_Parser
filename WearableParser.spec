@@ -5,17 +5,11 @@ Build with:  .\\scripts\\build_desktop.ps1   (or: python -m PyInstaller --noconf
 Output:      dist\\WearableParser\\WearableParser.exe  +  dist\\WearableParser\\_internal\\
 Target:      < 120 MB on disk.
 """
-import sys
 from pathlib import PurePath, Path
+import os
 
-# Build a compact single-participant demo dataset (~2 MB instead of ~50 MB)
 SPEC_ROOT = Path(SPECPATH).resolve()
-sys.path.insert(0, str(SPEC_ROOT / 'scripts'))
-from build_demo_subset import build_demo_subset  # noqa: E402
-
-demo_bundle = build_demo_subset(SPEC_ROOT / 'demo_data', SPEC_ROOT / 'build' / 'demo_bundle')
 bundled_datas = [
-    (str(demo_bundle), 'demo_data'),
     (str(SPEC_ROOT / 'assets' / 'hti-logo.png'), 'assets'),
 ]
 
@@ -25,7 +19,6 @@ hidden_imports = [
     'smartwatch_fw.service',
     'smartwatch_fw.report_pdf',
     'reportlab',
-    'smartwatch_fw.demo_tools',
     'smartwatch_fw.analysis',
     'smartwatch_fw.casestore',
     'smartwatch_fw.catalog',
@@ -43,10 +36,18 @@ hidden_imports = [
     'openpyxl',
     'et_xmlfile',
     'desktop.workers',
+    'desktop.custody_log',
     'desktop.pages.analysis_page',
     'desktop.pages.case_management',
     'desktop.pages.home',
     'desktop.pages.settings_page',
+    'live_acquisition',
+    'live_acquisition.audit',
+    'live_acquisition.models',
+    'live_acquisition.policy',
+    'live_acquisition.service',
+    'live_acquisition.adapters.android',
+    'live_acquisition.adapters.ios',
 ]
 
 # Packages the offline desktop app never uses. Excluding them here (rather than
@@ -83,6 +84,19 @@ excluded_modules = [
     'PySide6.QtNetwork', 'PySide6.QtQml', 'PySide6.QtQuick', 'PySide6.QtOpenGL',
     'PySide6.QtPdf', 'PySide6.QtVirtualKeyboard',
 ]
+
+if os.environ.get('WEARABLEPARSER_INCLUDE_LIVE') == '1':
+    hidden_imports.extend([
+        'adbutils',
+        'garmin_fit_sdk',
+        'iphone_backup_decrypt',
+        'pymobiledevice3',
+        'paramiko',
+    ])
+    excluded_modules = [
+        module for module in excluded_modules
+        if module not in {'ssl', '_ssl', '_hashlib', 'requests', 'urllib3', 'certifi', 'charset_normalizer'}
+    ]
 
 a = Analysis(
     ['desktop/main.py'],
@@ -143,8 +157,6 @@ mpl_unneeded_prefixes = (
 
 def _keep_data(dest):
     norm = PurePath(dest).as_posix().lower()
-    if norm.startswith('demo_data/'):
-        return True
     if '.dist-info' in norm:
         return False
     if norm.startswith(mpl_unneeded_prefixes):

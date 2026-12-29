@@ -63,7 +63,9 @@ def build_report_headline(S: pd.DataFrame, prof: dict, *, scope: dict | None = N
     metric_count = int(frame["metric"].nunique()) if "metric" in frame else 0
     span_minutes = span_seconds / 60.0
     interval_text = (
-        f"median interval {median_seconds / 60.0:.1f} minute(s)"
+        f"median interval {median_seconds:.1f} second(s)"
+        if 0 < median_seconds < 60
+        else f"median interval {median_seconds / 60.0:.1f} minute(s)"
         if median_seconds
         else "no repeated sampling interval"
     )

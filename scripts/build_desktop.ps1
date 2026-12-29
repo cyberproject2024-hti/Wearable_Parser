@@ -9,7 +9,7 @@ if (-not (Test-Path $python)) {
 
 Push-Location $repoRoot
 try {
-    # Use the curated spec (onedir, excludes, bundled demo subset) - never raw CLI flags,
+    # Use the curated spec (onedir, excludes) - never raw CLI flags,
     # which pull in pyarrow/scipy/Qt Quick and inflate the build to ~330 MB.
     & $python -m PyInstaller --noconfirm --clean WearableParser.spec
     if ($LASTEXITCODE -ne 0) {

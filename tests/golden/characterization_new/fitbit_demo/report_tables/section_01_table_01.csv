@@ -1,2 +1,0 @@
-Input file,Extension,Detected format,File size (bytes),Recovered categories,Valid records,Available timestamp range,Parsing status
-minuteStepsNarrow_merged.csv,.csv,csv,1586858,Steps (interval records),45300,2016-03-12 00:00 – 2016-04-12 10:59,DATA EXTRACTED

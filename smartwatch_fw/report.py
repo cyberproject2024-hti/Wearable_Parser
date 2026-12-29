@@ -11,17 +11,12 @@ import pandas as pd
 
 from . import VERSION
 from .insights import (
-    DEVICE_METRICS,
-    HUMAN_METRICS,
     METRIC_LABELS,
     build_insights,
-    choose_granularity,
 )
 from .profile import (
-    DEDUPLICATION_RULE,
     GAP_MEDIAN_FACTOR,
     GAP_MIN_SECONDS,
-    PLAUSIBILITY_LIMITS,
     ROBUST_OUTLIER_SCALE,
     ROBUST_OUTLIER_THRESHOLD,
 )
@@ -302,127 +297,6 @@ def build_report_model(case, S, F, prof, outcome, tz, meta, R=None) -> list[dict
         "tables": overview_tables,
         "figures": [],
     }]
-    custody = meta.get("custody_summary")
-    if isinstance(custody, dict):
-        input_hashes = ", ".join(
-            str(item.get("sha256", "unavailable"))
-            for item in input_evidence
-        ) or "No input evidence hash was recorded."
-        custody_tables = []
-        ledger_events = custody.get("ledger_events", [])
-        if ledger_events:
-            custody_tables.append(("Ledger events", pd.DataFrame(ledger_events)))
-        sections.append({
-            "title": "Chain of custody",
-            "subtitle": "Integrity status at report generation; this is a local audit record.",
-            "paragraphs": [
-                f"Evidence integrity: {custody.get('integrity_status', 'UNAVAILABLE')}.",
-                f"Ledger entries checked: {custody.get('entry_count', 'unavailable')}; "
-                f"ledger head: {custody.get('chain_head_hash', 'unavailable')}.",
-                f"Input evidence SHA-256: {input_hashes}.",
-                f"Anchor status: {custody.get('anchor_status', 'Not anchored')}.",
-                str(custody.get(
-                    "anchoring_limit",
-                    "Anchoring shows that a log existed unchanged at its anchor time; "
-                    "it does not prove that evidence was authentic when acquired.",
-                )),
-            ],
-            "tables": custody_tables,
-            "figures": [],
-        })
-
-    analysis_parameters = [
-        {"Parameter": "Timezone", "Value": str(tz)},
-        {
-            "Parameter": "Scope window",
-            "Value": (
-                f"{scope['start_local']} through {scope['end_local']} "
-                f"({scope['timezone']})"
-                if scope
-                else "Whole recovered archive"
-            ),
-        },
-        {
-            "Parameter": "Plausibility limits",
-            "Value": "; ".join(
-                f"{metric}: {lower:g}–{upper:g} {unit}"
-                for metric, (lower, upper, unit) in PLAUSIBILITY_LIMITS.items()
-            ),
-        },
-        {"Parameter": "Dedupe rule", "Value": DEDUPLICATION_RULE},
-        {
-            "Parameter": "Outlier rule",
-            "Value": (
-                f"|{ROBUST_OUTLIER_SCALE:g} × (x − median) / MAD| "
-                f"> {ROBUST_OUTLIER_THRESHOLD:g}"
-            ),
-        },
-        {
-            "Parameter": "Gap threshold",
-            "Value": (
-                f"max({GAP_MIN_SECONDS / 60:.0f} minutes, "
-                f"{GAP_MEDIAN_FACTOR:g}× median interval)"
-            ),
-        },
-    ]
-    granularity_rows = []
-    for metric, group in samples.groupby("metric", sort=True) if len(samples) else []:
-        times = pd.to_datetime(group["ts"], utc=True, errors="coerce").dropna().sort_values()
-        if len(times):
-            span_hours = max(
-                (times.max() - times.min()).total_seconds() / 3600.0,
-                0.0,
-            )
-        else:
-            span_hours = 0.0
-        granularity_rows.append({
-            "Parameter": f"Granularity ({METRIC_LABELS.get(str(metric), (str(metric).replace('_', ' ').title(), ''))[0]})",
-            "Value": choose_granularity(span_hours),
-        })
-    analysis_parameters.extend(granularity_rows)
-    analysis_parameters.append({"Parameter": "Tool version", "Value": VERSION})
-    sections.append({
-        "title": "Analysis parameters",
-        "subtitle": "Configured values and thresholds used for this run.",
-        "paragraphs": [],
-        "tables": [("Analysis parameters", pd.DataFrame(analysis_parameters))],
-        "figures": [],
-    })
-
-    stats = insights.get("report_stats", pd.DataFrame())
-    if len(stats):
-        human_stats = stats.loc[stats["_metric"].isin(HUMAN_METRICS)].drop(columns="_metric").copy()
-        device_stats = stats.loc[stats["_metric"].isin(DEVICE_METRICS)].drop(columns="_metric").copy()
-        other_stats = stats.loc[
-            ~stats["_metric"].isin(HUMAN_METRICS | DEVICE_METRICS)
-        ].drop(columns="_metric").copy()
-        metric_tables = []
-        if len(human_stats):
-            metric_tables.append(("Recovered human metrics", human_stats))
-        if len(device_stats):
-            metric_tables.append(("Recovered device-associated values", device_stats))
-        if len(other_stats):
-            metric_tables.append(("Other recovered metric values", other_stats))
-        daily = insights.get("report_daily", pd.DataFrame())
-        if len(daily):
-            metric_tables.append(("Daily recorded step values", daily))
-        present_metrics = set(
-            str(metric) for metric in samples["metric"].dropna().unique()
-        ) if len(samples) else set()
-        recovered_subtitle = "Statistics describe normalized observations."
-        if {"steps", "steps_daily"} & present_metrics:
-            recovered_subtitle += (
-                " Per-date step values do not establish complete-day coverage;"
-                " conflicting aggregates are excluded."
-            )
-        sections.append({
-            "title": "Recovered metrics",
-            "subtitle": recovered_subtitle,
-            "paragraphs": [],
-            "tables": metric_tables,
-            "figures": [],
-        })
-
     sleep_samples = samples.loc[samples["metric"] == "sleep_duration"].copy() if len(samples) else pd.DataFrame()
     if len(sleep_samples):
         if len(sleep_samples) < 7:
@@ -487,7 +361,10 @@ def build_report_model(case, S, F, prof, outcome, tz, meta, R=None) -> list[dict
     if figures:
         sections.append({
             "title": "Visual analysis",
-            "subtitle": "Charts are generated only where the recovered records support them.",
+            "subtitle": (
+                "One graph is provided for every recovered metric; summaries describe "
+                "recorded values and do not imply medical or behavioural conclusions."
+            ),
             "paragraphs": [],
             "tables": [],
             "figures": figures,
@@ -553,44 +430,6 @@ def build_report_model(case, S, F, prof, outcome, tz, meta, R=None) -> list[dict
             "title": "Notable observations",
             "subtitle": "Direct observations and explicitly identified statistical results; no behavioural or medical conclusions are drawn.",
             "paragraphs": observations,
-            "tables": [],
-            "figures": [],
-        })
-
-    present_metrics = (
-        set(samples["metric"].astype(str).dropna())
-        if len(samples)
-        else set()
-    )
-    method_notes = []
-    limitations_by_title = {title: text for title, text, _next in LIMITATIONS}
-    if present_metrics & {"heart_rate", "spo2"}:
-        method_notes.append(
-            "Optical sensors: " + limitations_by_title.get(
-                "Sensors",
-                "Optical measurements can be affected by fit and sensor conditions; "
-                "they are reported as recorded observations without medical interpretation.",
-            )
-        )
-    if present_metrics & {"sleep_duration"}:
-        method_notes.append(
-            "Sleep: " + limitations_by_title.get(
-                "Sleep",
-                "Sleep stages are not inferred.",
-            )
-        )
-    if len(samples) and "ts" in samples.columns:
-        method_notes.append(
-            "Clocks: " + limitations_by_title.get(
-                "Clocks",
-                "Timestamps are interpreted in the selected report timezone.",
-            )
-        )
-    if method_notes:
-        sections.append({
-            "title": "Method notes",
-            "subtitle": "Limitations relevant to metrics present in this report.",
-            "paragraphs": method_notes,
             "tables": [],
             "figures": [],
         })

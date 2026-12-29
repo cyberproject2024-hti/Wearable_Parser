@@ -15,10 +15,9 @@ from desktop.pages.analysis_page import (
     AddEvidenceDialog,
     AnalysisPage,
     ResultsViewerWidget,
-    find_demo_dir,
 )
 from desktop.pages.case_management import CaseManagementPage
-from desktop.workers import AnalysisWorker, DemoAnalysisWorker
+from desktop.workers import AnalysisWorker
 from smartwatch_fw import Case, service
 from smartwatch_fw.casestore import CaseStore
 from smartwatch_fw.settings import AppSettings
@@ -472,11 +471,27 @@ def test_case_management_opens_artefact_triage_after_filter(qtbot, tmp_path):
     assert viewer.open_html_btn.isEnabled()
     assert viewer.open_pdf_btn.isEnabled()
     assert viewer.export_bundle_btn.isEnabled()
-    assert len(viewer.analysis_for_report(case.id)["samples"]) == 2
+    scoped = viewer.analysis_for_report(case.id)
+    assert len(scoped["samples"]) == 3
+    assert scoped["scope"]["participant_id"] == "P-1"
     assert {
         viewer.scope_table.item(row, 1).text()
         for row in range(viewer.scope_table.rowCount())
-    } == {"P-1"}
+    } == {"P-1", "P-2"}
+    custody_events = store.custody(case.id)
+    window_toggle = next(
+        event for event in custody_events
+        if event["action"] == "TRIAGE_WINDOW_TOGGLED"
+    )
+    applied_window = next(
+        event for event in custody_events
+        if event["action"] == "TRIAGE_WINDOW_APPLIED"
+    )
+    assert window_toggle["details"]["checked"] is True
+    assert window_toggle["details"]["time_window_enabled"] is True
+    assert applied_window["details"]["start_local"]
+    assert applied_window["details"]["end_local"]
+    assert applied_window["details"]["evidence_integrity"] == "UNCHANGED"
 
 
 def test_case_management_report_actions(qtbot, tmp_path, monkeypatch):
@@ -495,21 +510,30 @@ def test_case_management_report_actions(qtbot, tmp_path, monkeypatch):
     opened_urls = []
     monkeypatch.setattr(
         "desktop.pages.case_management.QDesktopServices.openUrl",
-        lambda url: opened_urls.append(url.toString()),
+        lambda url: opened_urls.append(url.toString()) or True,
     )
     monkeypatch.setattr(QMessageBox, "information", lambda *args, **kwargs: None)
     monkeypatch.setattr(QMessageBox, "critical", lambda *args, **kwargs: None)
     monkeypatch.setattr(QMessageBox, "warning", lambda *args, **kwargs: None)
 
     # 1. Open HTML Report
+    (case.root / "report.html").write_text("STALE REPORT", encoding="utf-8")
     page.open_html_report(case.id)
     assert len(opened_urls) == 1
     assert "report.html" in opened_urls[0]
+    assert "STALE REPORT" not in (case.root / "report.html").read_text(
+        encoding="utf-8"
+    )
+    assert "Visual analysis" in (case.root / "report.html").read_text(
+        encoding="utf-8"
+    )
 
     # 2. Open PDF Report
+    (case.root / "report.pdf").write_bytes(b"STALE REPORT")
     page.open_pdf_report(case.id)
     assert len(opened_urls) == 2
     assert "report.pdf" in opened_urls[1]
+    assert (case.root / "report.pdf").read_bytes().startswith(b"%PDF")
 
     # 3. Export PDF Report
     pdf_export_target = tmp_path / "exported_report.pdf"
@@ -518,8 +542,24 @@ def test_case_management_report_actions(qtbot, tmp_path, monkeypatch):
         "getSaveFileName",
         lambda *args, **kwargs: (str(pdf_export_target), "PDF"),
     )
+    (case.root / "report.pdf").write_bytes(b"STALE REPORT")
     page.export_pdf_report(case.id)
     assert pdf_export_target.exists()
+    assert pdf_export_target.read_bytes().startswith(b"%PDF")
+    report_actions = [
+        event for event in store.custody(case.id)
+        if event["action"] in {"REPORT_OPEN", "REPORT_PDF_DOWNLOADED"}
+    ]
+    assert [
+        (event["action"], event["details"].get("report_format"))
+        for event in report_actions
+        if event["action"] == "REPORT_OPEN"
+    ] == [("REPORT_OPEN", "HTML"), ("REPORT_OPEN", "PDF")]
+    assert any(
+        event["action"] == "REPORT_PDF_DOWNLOADED"
+        and event["details"]["result"] == "DOWNLOADED"
+        for event in report_actions
+    )
 
     # 4. Export Verified Case Bundle
     zip_export_target = tmp_path / "verified_bundle.zip"
@@ -532,43 +572,4 @@ def test_case_management_report_actions(qtbot, tmp_path, monkeypatch):
     assert zip_export_target.exists()
     with zipfile.ZipFile(zip_export_target) as bundle:
         assert "custody.jsonl" in bundle.namelist()
-
-
-def test_fitbit_demo_mode_action(qtbot, tmp_path, monkeypatch):
-    cases_dir = tmp_path / "cases"
-    store = CaseStore(cases_dir)
-
-    # Create dummy demo data folder
-    demo_dir = tmp_path / "dummy_demo"
-    demo_dir.mkdir()
-    hr_csv = demo_dir / "heart_rate.csv"
-    hr_csv.write_text(
-        "Id,Time,Value\n1503960366,4/12/2016 7:21:00 AM,72\n1503960366,4/12/2016 7:21:05 AM,75\n",
-        encoding="utf-8",
-    )
-    steps_csv = demo_dir / "minuteStepsNarrow_merged.csv"
-    steps_csv.write_text(
-        "Id,ActivityMinute,Steps\n1503960366,4/12/2016 7:21:00 AM,10\n1503960366,4/12/2016 7:22:00 AM,15\n",
-        encoding="utf-8",
-    )
-
-    monkeypatch.setattr("desktop.pages.case_management.find_demo_dir", lambda: demo_dir)
-    monkeypatch.setattr(QMessageBox, "critical", lambda *args, **kwargs: None)
-    monkeypatch.setattr(QMessageBox, "information", lambda *args, **kwargs: None)
-
-    page = CaseManagementPage(store, timezone="UTC")
-    qtbot.addWidget(page)
-
-    page.run_fitbit_demo()
-    assert page.active_worker is not None
-
-    with qtbot.waitSignal(page.active_worker.finished, timeout=15000) as blocker:
-        pass
-
-    analysis = blocker.args[0]
-    assert "meta" in analysis
-    demo_case_id = analysis["meta"]["case_id"]
-    assert store.verify(demo_case_id)
-    assert page.selected_case_id() == demo_case_id
-    assert "Fitbit demo analysis completed" in page.status_label.text()
 

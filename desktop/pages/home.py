@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -15,6 +16,8 @@ from PySide6.QtWidgets import (
 
 from smartwatch_fw import VERSION
 from smartwatch_fw.casestore import CaseStore
+from smartwatch_fw import service
+from desktop.custody_log import format_custody_activity
 
 
 class DeleteKeyTableWidget(QTableWidget):
@@ -57,8 +60,10 @@ class HomePage(QWidget):
         self.new_case_button = QPushButton("New Case")
         self.new_case_button.setProperty("primary", True)
         self.open_case_button = QPushButton("Open Selected Cases")
+        self.verify_custody_button = QPushButton("Verify Chain of Custody")
         actions.addWidget(self.new_case_button)
         actions.addWidget(self.open_case_button)
+        actions.addWidget(self.verify_custody_button)
         layout.addLayout(actions)
 
         layout.addWidget(QLabel("Recent cases"))
@@ -81,6 +86,7 @@ class HomePage(QWidget):
 
         self.new_case_button.clicked.connect(self.new_case_requested)
         self.open_case_button.clicked.connect(self.open_selected_case)
+        self.verify_custody_button.clicked.connect(self.verify_selected_custody)
         self.case_table.delete_pressed.connect(
             lambda: self.delete_selected_case(self.case_table)
         )
@@ -135,6 +141,61 @@ class HomePage(QWidget):
         row = self.case_table.currentRow()
         if row >= 0 and self.case_table.item(row, 0) is not None:
             self.open_case_requested.emit(self.case_table.item(row, 0).text())
+
+    def verify_selected_custody(self) -> None:
+        row = self.case_table.currentRow()
+        item = self.case_table.item(row, 0) if row >= 0 else None
+        if item is None:
+            QMessageBox.information(
+                self, "Verify Chain of Custody", "Select a case first."
+            )
+            return
+
+        case_id = item.text()
+        try:
+            verification = self.case_store.verify_chain(case_id)
+            evidence_integrity = {"result": "NOT_CHECKED", "checked": 0}
+            if verification.valid:
+                evidence_integrity = service.record_custody_action(
+                    self.case_store.get_case(case_id),
+                    "MANUAL_VERIFICATION",
+                    valid=True,
+                    entries_checked=verification.entries_checked,
+                    head_hash=verification.head_hash,
+                    verification_source="homepage",
+                )
+                verification = self.case_store.verify_chain(case_id)
+            events = self.case_store.custody(case_id)
+        except (OSError, ValueError) as error:
+            QMessageBox.critical(self, "Verification Failed", str(error))
+            return
+
+        if verification.valid:
+            ledger_status = f"VALID ({verification.entries_checked} entries checked)"
+            icon = QMessageBox.Icon.Information
+        else:
+            ledger_status = (
+                f"FAILED at entry {verification.first_broken_sequence}: "
+                f"{verification.reason}"
+            )
+            icon = QMessageBox.Icon.Warning
+        activity = format_custody_activity(events)
+        dialog = QMessageBox(
+            icon,
+            "Chain of Custody Verification",
+            (
+                f"Case: {case_id}\n"
+                f"Custody ledger: {ledger_status}\n"
+                f"Evidence hash check: {evidence_integrity['result']} "
+                f"({evidence_integrity['checked']} file checks)\n\n"
+                f"Recent activity (UTC):\n{activity}\n\n"
+                "Evidence hashes are recalculated when these actions are logged. "
+                "The local hash chain is not an external timestamp proof."
+            ),
+            parent=self,
+        )
+        dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
+        dialog.exec()
 
     def delete_selected_case(self, table: QTableWidget) -> None:
         row = table.currentRow()

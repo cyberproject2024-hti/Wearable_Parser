@@ -1,0 +1,7 @@
+# Optional live-acquisition environment. Do not install these in the default parser environment.
+# pymobiledevice3 is GPL-3.0-or-later; isolation does not settle distribution/licensing obligations.
+pymobiledevice3==11.81.0
+iphone-backup-decrypt==0.12.0
+paramiko==5.1.0
+adbutils==2.12.0
+garmin-fit-sdk==21.223.0

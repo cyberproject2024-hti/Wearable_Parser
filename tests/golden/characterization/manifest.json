@@ -1,16 +1,5 @@
 {
   "scenarios": {
-    "fitbit_demo": {
-      "findings": 0,
-      "overall_status": "HUMAN_METRICS_AVAILABLE",
-      "pdf_page_count": 2,
-      "report_figures": [
-        "report_daily_steps",
-        "report_step_timeline"
-      ],
-      "report_sections": 4,
-      "samples": 45300
-    },
     "heart_rate_and_steps": {
       "findings": 0,
       "overall_status": "HUMAN_METRICS_AVAILABLE",

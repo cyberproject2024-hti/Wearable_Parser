@@ -3,7 +3,6 @@ import json
 import pandas as pd
 
 from smartwatch_fw import Analyzer, Case
-from smartwatch_fw.demo_tools import prepare_fitbit_demo
 from smartwatch_fw.insights import build_insights
 
 
@@ -207,51 +206,3 @@ def test_unrecognized_file_does_not_stop_later_evidence_analysis(tmp_path):
     ]
     assert samples.metric.tolist() == ["heart_rate"]
     assert samples.value.tolist() == [72.0]
-
-
-def test_fitbit_demo_preparation_filters_to_a_shared_participant(tmp_path):
-    source = tmp_path / "source"
-    source.mkdir()
-    (source / "heartrate_seconds_merged.csv").write_text(
-        "Id,Time,Value\n1,1/1/2024 8:00:00 AM,70\n2,1/1/2024 8:00:00 AM,80\n",
-        encoding="utf-8",
-    )
-    (source / "minuteStepsNarrow_merged.csv").write_text(
-        "Id,ActivityMinute,Steps\n1,1/1/2024 8:00:00 AM,10\n2,1/1/2024 8:00:00 AM,20\n",
-        encoding="utf-8",
-    )
-    (source / "dailyActivity_merged.csv").write_text(
-        "Id,ActivityDate,TotalSteps\n1,1/1/2024,100\n2,1/1/2024,200\n",
-        encoding="utf-8",
-    )
-
-    participant_id, derived, originals, excluded = prepare_fitbit_demo(
-        source, tmp_path / "derived"
-    )
-
-    assert participant_id == "1"
-    assert len(derived) == len(originals) == 3
-    assert excluded == []
-    assert all(pd.read_csv(path)["Id"].astype(str).tolist() == ["1"] for path in derived)
-
-
-def test_fitbit_demo_uses_available_identified_files_and_reports_exclusions(tmp_path):
-    source = tmp_path / "source"
-    source.mkdir()
-    (source / "minuteStepsNarrow_merged.csv").write_text(
-        "Id,ActivityMinute,Steps\n1,1/1/2024 8:00:00 AM,10\n",
-        encoding="utf-8",
-    )
-    (source / "heart_rate.csv").write_text(
-        "start_time,value_1\n2024-01-01 08:00:00,70\n",
-        encoding="utf-8",
-    )
-
-    participant_id, derived, originals, excluded = prepare_fitbit_demo(
-        source, tmp_path / "derived"
-    )
-
-    assert participant_id == "1"
-    assert [path.name for path in originals] == ["minuteStepsNarrow_merged.csv"]
-    assert [path.name for path in excluded] == ["heart_rate.csv"]
-    assert len(derived) == 1

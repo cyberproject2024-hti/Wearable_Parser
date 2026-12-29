@@ -52,12 +52,11 @@ def _wait_for_worker(app: QApplication, page, timeout_s: float = 600) -> str:
 def run_smoke_test(app: QApplication, paths: AppPaths, settings: AppSettings) -> int:
     """End-to-end validation of the packaged app through the real Case Management UI.
 
-    Exercises: evidence ingestion, background (QThread) forensic analysis, the
-    1-click demo, cryptographic custody verification, PDF report generation and
-    verified bundle export. Results are written to <logs>/smoke_test.log.
+    Exercises evidence ingestion, background (QThread) forensic analysis,
+    custody verification, PDF report generation and verified bundle export.
+    Results are written to <logs>/smoke_test.log.
     """
     import desktop.pages.case_management as cm
-    from desktop.pages.analysis_page import find_demo_dir
 
     log_path = paths.logs / "smoke_test.log"
     log_path.write_text("", encoding="utf-8")
@@ -130,15 +129,18 @@ def run_smoke_test(app: QApplication, paths: AppPaths, settings: AppSettings) ->
     try:
         log(f"WearableParser smoke test  frozen={getattr(sys, 'frozen', False)}")
         log(f"Case store: {paths.cases}")
-        demo_dir = find_demo_dir()
-        log(f"Demo data:  {demo_dir}")
-        check(demo_dir.is_dir(), "bundled demo data located")
 
         window = MainWindow(settings, paths)
         page = window.case_page
 
         # ---- Test case 1: examiner evidence -> background analysis ----------
-        evidence_file = demo_dir / "heart_rate.csv"
+        evidence_file = paths.temporary / "smoke_heart_rate.csv"
+        evidence_file.write_text(
+            "timestamp,heart_rate\n"
+            "2026-01-01T10:00:00Z,72\n"
+            "2026-01-01T10:01:00Z,74\n",
+            encoding="utf-8",
+        )
         case_id = f"SMOKE-EVIDENCE-{time.strftime('%Y%m%d-%H%M%S')}"
         window.case_store.create_case(case_id, "smoke-test", "automated verification")
         window.refresh_cases()
@@ -171,16 +173,6 @@ def run_smoke_test(app: QApplication, paths: AppPaths, settings: AppSettings) ->
         check(result == "finished", f"[evidence] background analysis finished ({result})")
         log(f"        status: {page.status_label.text()}")
         verify_reports(page, case_id, "evidence")
-
-        # ---- Test case 2: 1-click Fitbit demo -------------------------------
-        page.run_fitbit_demo()
-        check(page.active_worker is not None, "[demo] demo worker started")
-        result = _wait_for_worker(app, page)
-        check(result == "finished", f"[demo] demo analysis finished ({result})")
-        demo_case = page.selected_case_id()
-        check(bool(demo_case) and demo_case != case_id, f"[demo] demo case created: {demo_case}")
-        log(f"        verdict: {page.results_viewer.verdict_status.text()}")
-        verify_reports(page, demo_case, "demo")
 
         window.close()
         log("SMOKE TEST COMPLETE: all checks passed.")

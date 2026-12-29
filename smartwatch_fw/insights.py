@@ -9,6 +9,7 @@ from matplotlib.colors import ListedColormap
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
+from .profile import GAP_MEDIAN_FACTOR, GAP_MIN_SECONDS
 
 NAVY, STEEL, TEAL, AMBER, RED, INK, GRID = "#1F3A5F", "#5B7DB1", "#2A7F8E", "#B7791F", "#8C2F39", "#4A5568", "#E3E8F0"
 PERIODS = ["Night 00-06", "Morning 06-12", "Afternoon 12-18", "Evening 18-24"]
@@ -38,6 +39,16 @@ def choose_granularity(span_hours: float) -> str:
     if span < 90.0 * 24.0:
         return "weekly"
     return "monthly"
+
+
+def _gap_limit(interval_seconds: float) -> float:
+    return max(GAP_MIN_SECONDS, GAP_MEDIAN_FACTOR * interval_seconds)
+
+
+def _format_interval(seconds: float) -> str:
+    if seconds < 60:
+        return f"{seconds:.1f} second(s)"
+    return f"{seconds / 60.0:.1f} minute(s)"
 HUMAN_METRICS = {
     "heart_rate", "steps", "steps_daily", "spo2", "distance", "calories",
     "sleep_duration", "hrv", "skin_temp",
@@ -69,9 +80,17 @@ def _png(fig):
 
 def _set_time_axis(ax, values, tz):
     start, end = pd.Timestamp(values.min()), pd.Timestamp(values.max())
-    span_hours = max((end - start).total_seconds() / 3600, 1)
+    span_hours = max((end - start).total_seconds() / 3600, 0)
     zone = ZoneInfo(tz)
-    if span_hours <= 48:
+    if span_hours < 1:
+        target_interval = max(1, int(np.ceil(span_hours * 60 / 8)))
+        interval = next(
+            (step for step in (1, 2, 5, 10, 15, 30) if step >= target_interval),
+            60,
+        )
+        ax.xaxis.set_major_locator(mdates.MinuteLocator(interval=interval, tz=zone))
+        date_format = "%H:%M"
+    elif span_hours <= 48:
         interval = max(1, int(np.ceil(span_hours / 8)))
         ax.xaxis.set_major_locator(mdates.HourLocator(interval=interval, tz=zone))
         date_format = "%d %b %H:%M"
@@ -81,6 +100,15 @@ def _set_time_axis(ax, values, tz):
         ax.xaxis.set_major_locator(mdates.DayLocator(interval=interval, tz=zone))
         date_format = "%d %b"
     ax.xaxis.set_major_formatter(mdates.DateFormatter(date_format, tz=zone))
+
+
+def _bound_single_timestamp(ax, values):
+    if pd.Series(values).nunique() == 1:
+        timestamp = pd.Timestamp(pd.Series(values).iloc[0])
+        ax.set_xlim(
+            timestamp - pd.Timedelta(minutes=5),
+            timestamp + pd.Timedelta(minutes=5),
+        )
 
 
 def _set_date_axis(ax, values):
@@ -189,14 +217,14 @@ def _report_data(S, tz):
 
 def _report_hr_timeline(c):
     hr = c["d"].loc[c["d"]["metric"] == "heart_rate"]
-    if len(hr) < 2:
+    if hr.empty:
         return None
-    fig, ax = _new_figure(figsize=(9, 2.8), facecolor="white")
+    fig, ax = _new_figure(figsize=(10, 4.2), facecolor="white")
     hr = hr.sort_values("ts").copy()
     interval_seconds = float(
         hr["ts"].drop_duplicates().diff().dt.total_seconds().dropna().median()
     ) if hr["ts"].drop_duplicates().size > 1 else 0.0
-    gap_limit = 2.5 * interval_seconds if interval_seconds > 0 else 0.0
+    gap_limit = _gap_limit(interval_seconds)
 
     R = c["R"]
     session_count = len(R["sessions"]) if isinstance(R["sessions"], pd.DataFrame) else 0
@@ -208,10 +236,11 @@ def _report_hr_timeline(c):
         ]
         if len(match):
             state_sampling = f"; {match.iloc[0]}"
-    title = "Recorded heart rate over time"
+    title = "Recorded heart rate, analysis window"
     if session_count:
         title += f" ({session_count} recording session{'s' if session_count != 1 else ''}{state_sampling})"
     _style(ax, title)
+    ax.title.set_fontsize(12)
 
     times = hr["local"].reset_index(drop=True)
     values = hr["value"].reset_index(drop=True)
@@ -223,43 +252,78 @@ def _report_hr_timeline(c):
     for _, indexes in segment.groupby(segment).groups.items():
         segment_times = times.loc[indexes]
         segment_values = values.loc[indexes]
-        ax.plot(segment_times, segment_values, color=NAVY, linewidth=1.1, zorder=2)
-        ax.scatter(segment_times, segment_values, s=14, color=TEAL, zorder=3)
+        ax.plot(
+            segment_times,
+            segment_values,
+            color=NAVY,
+            linewidth=1.7,
+            marker="o",
+            markersize=3.2,
+            markerfacecolor=NAVY,
+            markeredgewidth=0,
+            zorder=3,
+        )
 
     median = float(values.median())
     q25 = float(values.quantile(0.25))
     q75 = float(values.quantile(0.75))
-    ax.axhline(median, color=AMBER, linewidth=1.2, linestyle="--", label=f"Median {median:.0f} bpm")
+    ax.axhline(
+        median,
+        color=TEAL,
+        linewidth=1.5,
+        linestyle="--",
+        label=f"Median {median:.0f} bpm",
+    )
     ax.fill_between(
         times,
         q25,
         q75,
         color=TEAL,
-        alpha=0.15,
+        alpha=0.13,
         linewidth=0,
-        label=f"IQR {q25:.0f}–{q75:.0f} bpm",
+        label=f"Typical range (IQR {q25:.0f}–{q75:.0f} bpm)",
     )
 
     minimum_row = hr.loc[hr["value"].idxmin()]
     maximum_row = hr.loc[hr["value"].idxmax()]
-    ax.scatter([minimum_row["local"]], [minimum_row["value"]], s=35, color=RED, zorder=5)
-    ax.scatter([maximum_row["local"]], [maximum_row["value"]], s=35, color=RED, zorder=5)
-    ax.annotate(
-        f"Min {minimum_row['value']:g} bpm\n{minimum_row['local']:%H:%M}",
-        (minimum_row["local"], minimum_row["value"]),
-        xytext=(5, 8),
-        textcoords="offset points",
-        fontsize=6,
-        color=INK,
+    ax.scatter(
+        [minimum_row["local"], maximum_row["local"]],
+        [minimum_row["value"], maximum_row["value"]],
+        s=48,
+        facecolor="white",
+        edgecolor=NAVY,
+        linewidth=1.5,
+        zorder=5,
     )
-    ax.annotate(
-        f"Max {maximum_row['value']:g} bpm\n{maximum_row['local']:%H:%M}",
-        (maximum_row["local"], maximum_row["value"]),
-        xytext=(5, -18),
-        textcoords="offset points",
-        fontsize=6,
-        color=INK,
-    )
+    if minimum_row["ts"] == maximum_row["ts"] and minimum_row["value"] == maximum_row["value"]:
+        ax.annotate(
+            f"min/max {minimum_row['value']:g} bpm\n{minimum_row['local']:%H:%M}",
+            (minimum_row["local"], minimum_row["value"]),
+            xytext=(0, 10),
+            textcoords="offset points",
+            ha="center",
+            fontsize=8,
+            color=NAVY,
+        )
+    else:
+        ax.annotate(
+            f"min {minimum_row['value']:g} bpm\n{minimum_row['local']:%H:%M}",
+            (minimum_row["local"], minimum_row["value"]),
+            xytext=(0, -25),
+            textcoords="offset points",
+            ha="center",
+            fontsize=8,
+            color=NAVY,
+        )
+        ax.annotate(
+            f"max {maximum_row['value']:g} bpm\n{maximum_row['local']:%H:%M}",
+            (maximum_row["local"], maximum_row["value"]),
+            xytext=(0, 10),
+            textcoords="offset points",
+            ha="center",
+            fontsize=8,
+            color=NAVY,
+        )
 
     data_low = float(values.min())
     data_high = float(values.max())
@@ -268,6 +332,7 @@ def _report_hr_timeline(c):
     if y_high - y_low < 40.0:
         y_high = y_low + 40.0
     ax.set_ylim(y_low, y_high)
+    ax.yaxis.set_major_locator(mdates.ticker.MultipleLocator(5))
 
     span_hours = max(
         (hr["ts"].max() - hr["ts"].min()).total_seconds() / 3600.0,
@@ -275,31 +340,200 @@ def _report_hr_timeline(c):
     )
     zone = ZoneInfo(c["tz"])
     if span_hours < 1.0:
-        ax.xaxis.set_major_locator(mdates.MinuteLocator(interval=10, tz=zone))
+        target_interval = max(1, int(np.ceil(span_hours * 60 / 8)))
+        interval = next(
+            (step for step in (1, 2, 5, 10, 15, 30) if step >= target_interval),
+            60,
+        )
+        ax.xaxis.set_major_locator(mdates.MinuteLocator(interval=interval, tz=zone))
         ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M", tz=zone))
     else:
         ax.xaxis.set_major_locator(mdates.HourLocator(interval=max(1, int(np.ceil(span_hours / 8))), tz=zone))
         ax.xaxis.set_major_formatter(mdates.DateFormatter("%d %b %H:%M", tz=zone))
-    ax.set_xlabel(f"Date and time ({c['tz']})", fontsize=7)
-    ax.set_ylabel("Heart rate (bpm)", fontsize=7)
-    ax.legend(fontsize=7, frameon=False, loc="upper right")
+    local_dates = hr["local"].dt.date.nunique()
+    if local_dates == 1:
+        date_label = hr["local"].iloc[0].strftime("%d %b %Y")
+        x_label = f"Time of day, {date_label} ({c['tz']})"
+    else:
+        x_label = f"Date and time ({c['tz']})"
+    ax.set_xlabel(x_label, fontsize=9, color=INK)
+    ax.set_ylabel("Heart rate (beats per minute, bpm)", fontsize=9, color=INK)
+    ax.tick_params(labelsize=8)
+    ax.legend(fontsize=8, frameon=False, loc="upper right")
+    _bound_single_timestamp(ax, times)
     fig.autofmt_xdate()
 
     granularity = choose_granularity(span_hours)
     gap_count = int((segment.diff().fillna(0) > 0).sum()) if len(segment) else 0
+    change = float(values.iloc[-1] - values.iloc[0])
     gap_text = (
-        f"{gap_count} gap(s) longer than 2.5× the median interval ({gap_limit / 60.0:.1f} minute(s)) remain as breaks"
+        f"{gap_count} gap(s) longer than max({GAP_MIN_SECONDS / 60.0:.0f} minutes, {GAP_MEDIAN_FACTOR:g}× the median interval) remain as breaks"
         if gap_count
-        else f"No gaps longer than 2.5× the median interval ({gap_limit / 60.0:.1f} minute(s)) were detected"
+        else f"No gaps longer than max({GAP_MIN_SECONDS / 60.0:.0f} minutes, {GAP_MEDIAN_FACTOR:g}× the median interval) were detected"
     )
     R["report_captions"][c.get("figure_name", "report_hr_timeline")] = (
         f"X axis: local date and time ({c['tz']}). "
         "Y axis: heart rate (bpm). "
-        f"One connected segment and its small markers represent recorded heart-rate samples; "
-        f"n={len(hr)}, median sampling interval "
-        f"{interval_seconds / 60.0:.1f} minute(s), granularity: {granularity}. "
+        "Connected line segments and markers represent recorded heart-rate samples; "
+        f"n={len(hr)}; min {values.min():g} bpm at {minimum_row['local']:%Y-%m-%d %H:%M}, "
+        f"median {median:g} bpm, mean {values.mean():.2f} bpm, "
+        f"max {values.max():g} bpm at {maximum_row['local']:%Y-%m-%d %H:%M}, "
+        f"first-to-last change {change:+g} bpm; median sampling interval "
+        f"{_format_interval(interval_seconds)}, granularity: {granularity}. "
+        f"{'A trend cannot be established from one observation. ' if len(hr) == 1 else ''}"
         f"{gap_text}; the median line and IQR band use the same recorded samples."
     )
+    return fig
+
+
+def _report_metric_timeline(c, metric):
+    rows = c["d"].loc[c["d"]["metric"] == metric].sort_values("ts").reset_index(drop=True)
+    if rows.empty:
+        return None
+
+    label, unit = METRIC_LABELS.get(
+        str(metric),
+        (str(metric).replace("_", " ").strip().title(), ""),
+    )
+    fig, ax = _new_figure(figsize=(10, 3.8), facecolor="white")
+    _style(ax, f"Recorded {label.lower()} over time")
+    ax.title.set_fontsize(11)
+
+    times = rows["local"]
+    values = rows["value"].astype(float)
+    unique_times = rows["ts"].drop_duplicates().sort_values()
+    interval_seconds = (
+        float(unique_times.diff().dt.total_seconds().dropna().median())
+        if len(unique_times) > 1
+        else 0.0
+    )
+    gap_limit = _gap_limit(interval_seconds)
+    gaps = times.diff().dt.total_seconds().fillna(0)
+    segment = (gaps > gap_limit).cumsum()
+    for _, indexes in segment.groupby(segment).groups.items():
+        ax.plot(
+            times.loc[indexes],
+            values.loc[indexes],
+            color=NAVY,
+            linewidth=1.5,
+            marker="o",
+            markersize=3.0,
+            markerfacecolor=NAVY,
+            markeredgewidth=0,
+            zorder=3,
+        )
+
+    median = float(values.median())
+    q25 = float(values.quantile(0.25))
+    q75 = float(values.quantile(0.75))
+    ax.axhline(
+        median,
+        color=TEAL,
+        linewidth=1.4,
+        linestyle="--",
+        label=f"Median {median:g}{f' {unit}' if unit else ''}",
+    )
+    ax.fill_between(
+        times,
+        q25,
+        q75,
+        color=TEAL,
+        alpha=0.13,
+        linewidth=0,
+        label=f"Typical range (IQR {q25:g}–{q75:g}{f' {unit}' if unit else ''})",
+    )
+
+    min_index = values.idxmin()
+    max_index = values.idxmax()
+    minimum_row = rows.loc[min_index]
+    maximum_row = rows.loc[max_index]
+    ax.scatter(
+        [minimum_row["local"], maximum_row["local"]],
+        [minimum_row["value"], maximum_row["value"]],
+        s=46,
+        facecolor="white",
+        edgecolor=NAVY,
+        linewidth=1.4,
+        zorder=5,
+    )
+    unit_suffix = f" {unit}" if unit else ""
+    if min_index == max_index:
+        ax.annotate(
+            f"min / max {minimum_row['value']:g}{unit_suffix}",
+            (minimum_row["local"], minimum_row["value"]),
+            xytext=(0, 9),
+            textcoords="offset points",
+            ha="center",
+            fontsize=7,
+            color=NAVY,
+        )
+    else:
+        ax.annotate(
+            f"min {minimum_row['value']:g}{unit_suffix}",
+            (minimum_row["local"], minimum_row["value"]),
+            xytext=(0, -18),
+            textcoords="offset points",
+            ha="center",
+            fontsize=7,
+            color=NAVY,
+        )
+        ax.annotate(
+            f"max {maximum_row['value']:g}{unit_suffix}",
+            (maximum_row["local"], maximum_row["value"]),
+            xytext=(0, 8),
+            textcoords="offset points",
+            ha="center",
+            fontsize=7,
+            color=NAVY,
+        )
+
+    low, high = float(values.min()), float(values.max())
+    padding = max((high - low) * 0.08, abs(low) * 0.02, 0.5)
+    ax.set_ylim(low - padding, high + padding)
+    local_dates = times.dt.date.nunique()
+    if local_dates == 1:
+        x_label = f"Time of day, {times.iloc[0]:%d %b %Y} ({c['tz']})"
+    else:
+        x_label = f"Date and time ({c['tz']})"
+    ax.set_xlabel(x_label, fontsize=8, color=INK)
+    ax.set_ylabel(f"{label} ({unit})" if unit else label, fontsize=8, color=INK)
+    ax.tick_params(labelsize=7)
+    ax.legend(fontsize=7, frameon=False, loc="upper right")
+    _bound_single_timestamp(ax, times)
+    _set_time_axis(ax, times, c["tz"])
+    fig.autofmt_xdate()
+
+    change = float(values.iloc[-1] - values.iloc[0])
+    span_hours = max((rows["ts"].max() - rows["ts"].min()).total_seconds() / 3600, 0.0)
+    conflict_count = int(rows["_conflict"].sum())
+    gap_count = int((segment.diff().fillna(0) > 0).sum())
+    caption = (
+        f"X axis: local date and time ({c['tz']}). "
+        f"Y axis: {label}{f' ({unit})' if unit else ''}. "
+        f"n={len(rows)}; min {low:g}{unit_suffix} at {minimum_row['local']:%Y-%m-%d %H:%M}, "
+        f"median {median:g}{unit_suffix}, mean {values.mean():.3g}{unit_suffix}, "
+        f"max {high:g}{unit_suffix} at {maximum_row['local']:%Y-%m-%d %H:%M}, "
+        f"first-to-last change {change:+g}{unit_suffix}; "
+        f"granularity: {choose_granularity(span_hours)}. "
+    )
+    if len(rows) == 1:
+        caption += "A trend cannot be established from one observation. "
+    if conflict_count:
+        caption += (
+            f"{conflict_count} conflicting observation(s) are shown individually; "
+            "no aggregate is inferred. "
+        )
+    if gap_count:
+        caption += (
+            f"{gap_count} gap(s) longer than max({GAP_MIN_SECONDS / 60.0:.0f} minutes, "
+            f"{GAP_MEDIAN_FACTOR:g}× the median sampling interval) remain unconnected."
+        )
+    else:
+        caption += (
+            f"No gaps longer than max({GAP_MIN_SECONDS / 60.0:.0f} minutes, "
+            f"{GAP_MEDIAN_FACTOR:g}× the median sampling interval) were detected."
+        )
+    c["R"]["report_captions"][c["figure_name"]] = caption
     return fig
 
 
@@ -602,7 +836,15 @@ def build_insights(S, F, prof, tz):
     report_context["figure_name"] = ""
     def figure(n):
         if n not in R["figures"]:
-            if n in REPORT_FIGS:
+            if n.startswith("report_metric_"):
+                report_context["figure_name"] = n
+                metric = n[len("report_metric_"):]
+                f = (
+                    _report_metric_timeline(report_context, metric)
+                    if len(report_samples)
+                    else None
+                )
+            elif n in REPORT_FIGS:
                 report_context["figure_name"] = n
                 f = REPORT_FIGS[n](report_context) if len(report_samples) else None
             else:
@@ -725,28 +967,13 @@ def build_insights(S, F, prof, tz):
     R["kpis"] = list(sm.items())
     ctx.update(d=d, D=D, hr=hr, st=st, anom=an, coverage_label=coverage_label)
 
-    available_metrics = set(report_samples["metric"].astype(str))
-    for metric, name in (
-        ("heart_rate", "report_hr_timeline"),
-        ("heart_rate", "report_daily_hr"),
-        ("heart_rate", "report_hourly_hr"),
-        ("steps", "report_daily_steps"),
-        ("steps_daily", "report_daily_steps"),
-        ("steps", "report_step_timeline"),
-    ):
-        if metric in available_metrics and name not in R["report_figures"]:
-            R["report_figures"].append(name)
-    if "spo2" in available_metrics and len(report_samples.loc[report_samples["metric"] == "spo2"]) >= 7:
-        R["report_figures"].append("report_spo2_timeline")
-    if "sleep_duration" in available_metrics and len(report_samples.loc[report_samples["metric"] == "sleep_duration"]) >= 7:
-        R["report_figures"].append("report_sleep_timeline")
-    if (len(hr) >= 2 or len(st) >= 2) and ({"heart_rate", "steps"} & available_metrics):
-        R["report_figures"].append("state_map")
-    if "steps" in available_metrics and "steps_daily" in available_metrics:
-        R["report_figures"] = [
-            "report_daily_steps" if name == "report_daily_steps" else name
-            for name in R["report_figures"]
-        ]
+    available_metrics = sorted(report_samples["metric"].astype(str).unique())
+    R["report_figures"] = [
+        "report_hr_timeline"
+        if metric == "heart_rate"
+        else f"report_metric_{metric}"
+        for metric in available_metrics
+    ]
     R["report_figures"] = [
         name for name in dict.fromkeys(R["report_figures"]) if R["fig"](name)
     ]

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, Q
 from desktop.app_paths import AppPaths
 from desktop.main_window import MainWindow
 from desktop.pages.analysis_page import AddEvidenceDialog, AnalysisPage
+from desktop.pages.home import HomePage
 from desktop.pages.case_management import NewCaseDialog
 from desktop.pages.settings_page import SettingsPage
 from smartwatch_fw import service
@@ -82,7 +83,7 @@ def test_main_window_navigates_and_opens_selected_case(qtbot, tmp_path):
     assert "intake note" in window.case_page.selected_case_label.text()
 
 
-def test_analysis_tab_hides_demo_and_uses_non_primary_run_button(qtbot, tmp_path):
+def test_analysis_tabs_have_no_fitbit_demo_workflow(qtbot, tmp_path):
     settings = _settings(tmp_path)
     window = MainWindow(settings, _paths(tmp_path, settings))
     qtbot.addWidget(window)
@@ -93,13 +94,13 @@ def test_analysis_tab_hides_demo_and_uses_non_primary_run_button(qtbot, tmp_path
         (window.case_page, window.case_page.run_analysis_button),
         (analysis_page, analysis_page.run_analysis_btn),
     ):
-        demo_labels = [
-            button.text()
+        assert not any(
+            "Fitbit Demo" in button.text()
             for button in page.findChildren(QPushButton)
-            if "Fitbit Demo" in button.text()
-        ]
-        assert not demo_labels
+        )
         assert not run_button.property("primary")
+    assert not hasattr(window.case_page, "run_fitbit_demo")
+    assert not hasattr(analysis_page, "run_fitbit_demo")
 
 
 def test_new_case_dialog_uses_context_and_nested_acquisition_types(qtbot):
@@ -396,7 +397,7 @@ def test_desktop_ui_report_generation_and_export(qtbot, tmp_path, monkeypatch):
     opened_urls = []
     monkeypatch.setattr(
         "desktop.pages.case_management.QDesktopServices.openUrl",
-        lambda url: opened_urls.append(url.toString()),
+        lambda url: opened_urls.append(url.toString()) or True,
     )
     monkeypatch.setattr(QMessageBox, "information", lambda *args, **kwargs: None)
 
@@ -451,27 +452,8 @@ def test_desktop_ui_report_generation_and_export(qtbot, tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Phase 3 additions: demo run, custody verification, guards, packaging helpers
+# Custody verification, guards, and packaging helpers
 # ---------------------------------------------------------------------------
-
-
-def _create_demo_dir(path: Path) -> Path:
-    """Small Fitbit-style multi-participant export (minuteStepsNarrow format)."""
-    path.mkdir(parents=True, exist_ok=True)
-    rows = []
-    start = pd.Timestamp("2016-04-12 08:00:00")
-    for participant, minutes in (("1111111111", 240), ("2222222222", 60)):
-        for minute in range(minutes):
-            stamp = start + pd.Timedelta(minutes=minute)
-            rows.append(
-                {
-                    "Id": participant,
-                    "ActivityMinute": stamp.strftime("%m/%d/%Y %I:%M:%S %p").lstrip("0"),
-                    "Steps": (minute * 7) % 90,
-                }
-            )
-    pd.DataFrame(rows).to_csv(path / "minuteStepsNarrow_merged.csv", index=False)
-    return path
 
 
 class _RecordingMessageBox:
@@ -488,42 +470,12 @@ class _RecordingMessageBox:
         _RecordingMessageBox.shown.append(self.args)
         return 0
 
+    def setStandardButtons(self, buttons):
+        self.buttons = buttons
+
     information = staticmethod(lambda *a, **k: None)
     warning = staticmethod(lambda *a, **k: QMessageBox.StandardButton.No)
     critical = staticmethod(lambda *a, **k: None)
-
-
-def test_desktop_ui_fitbit_demo_runs_in_background_and_selects_case(
-    qtbot, tmp_path, monkeypatch
-):
-    settings = _settings(tmp_path)
-    paths = _paths(tmp_path, settings)
-    demo_dir = _create_demo_dir(tmp_path / "demo_data")
-    monkeypatch.setattr("desktop.pages.case_management.find_demo_dir", lambda: demo_dir)
-    monkeypatch.setattr(QMessageBox, "critical", lambda *a, **k: None)
-
-    window = MainWindow(settings, paths)
-    qtbot.addWidget(window)
-    page = window.case_page
-
-    page.run_fitbit_demo()
-    assert page.tabs.currentIndex() == 1
-    assert not page.run_analysis_button.isEnabled()  # UI locked while running
-    assert page.cancel_button.isEnabled()
-
-    with qtbot.waitSignal(page.active_worker.finished, timeout=30000):
-        pass
-
-    assert page.progress_bar.value() == 100
-    assert "demo analysis completed" in page.status_label.text().lower()
-    assert page.run_analysis_button.isEnabled()
-    demo_case = page.selected_case_id()
-    assert demo_case
-    info = window.case_store.case_info(demo_case)
-    assert info["examiner"] == "demo"
-    # Only the dominant participant's derived file is registered as evidence
-    assert any(e["name"] == "minuteStepsNarrow_merged.csv" for e in info["evidence"])
-    assert window.case_store.verify(demo_case)
 
 
 def test_desktop_ui_run_analysis_without_evidence_warns(qtbot, tmp_path, monkeypatch):
@@ -561,7 +513,12 @@ def test_desktop_ui_verifies_custody_chain_and_detects_tampering(
     window.open_case(case.id)
 
     window.case_page.verify_selected_case()
-    assert _RecordingMessageBox.shown[-1][2] == "Custody chain is valid."
+    assert "Custody chain is valid." in _RecordingMessageBox.shown[-1][2]
+    assert "Evidence hashes: UNCHANGED" in _RecordingMessageBox.shown[-1][2]
+    assert "Recent activity (UTC):" in _RecordingMessageBox.shown[-1][2]
+    assert "Evidence uploaded: data.csv" in _RecordingMessageBox.shown[-1][2]
+    assert "Forensic analysis started" in _RecordingMessageBox.shown[-1][2]
+    assert "Custody chain manually verified" in _RecordingMessageBox.shown[-1][2]
 
     # Tamper with a custody event: the hash chain must no longer verify
     custody = case.root / "custody.jsonl"
@@ -576,37 +533,55 @@ def test_desktop_ui_verifies_custody_chain_and_detects_tampering(
     assert _RecordingMessageBox.shown[-1][0] == QMessageBox.Icon.Warning
 
 
-def test_find_demo_dir_prefers_bundled_data_when_frozen(tmp_path, monkeypatch):
-    import sys
+def test_homepage_verification_popup_shows_audit_actions_and_hash_status(
+    qtbot, tmp_path, monkeypatch
+):
+    settings = _settings(tmp_path)
+    paths = _paths(tmp_path, settings)
+    paths.ensure_directories()
+    store = CaseStore(paths.cases)
+    case = store.create_case("home-custody", "examiner", "reference")
+    evidence = _create_sample_csv(case.root / "intake" / "data.csv")
+    case.add_evidence(evidence, "device")
+    service.run_analysis(case, [evidence], "Fitbit / Google Pixel Watch", "device", "UTC")
+    case = store.get_case(case.id)
+    service.record_custody_action(
+        case,
+        "TRIAGE_WINDOW_TOGGLED",
+        checked=False,
+        time_window_enabled=False,
+    )
+    service.record_custody_action(
+        case,
+        "REPORT_OPEN",
+        report_format="PDF",
+        result="OPENED",
+    )
+    service.record_custody_action(
+        case,
+        "REPORT_PDF_DOWNLOADED",
+        artifact_id="downloaded.pdf",
+        result="DOWNLOADED",
+    )
+    evidence.write_text(
+        "timestamp,heart_rate\n2026-01-01T10:00:00Z,99\n",
+        encoding="utf-8",
+    )
 
-    from desktop.pages.analysis_page import find_demo_dir
+    page = HomePage(store, paths.user_data)
+    qtbot.addWidget(page)
+    page.case_table.selectRow(0)
+    _RecordingMessageBox.shown = []
+    monkeypatch.setattr("desktop.pages.home.QMessageBox", _RecordingMessageBox)
 
-    bundle = tmp_path / "_internal"
-    (bundle / "demo_data").mkdir(parents=True)
-    (bundle / "demo_data" / "heart_rate.csv").write_text("x\n", encoding="utf-8")
-    monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
-    monkeypatch.setattr(sys, "executable", str(tmp_path / "WearableParser.exe"))
+    page.verify_selected_custody()
 
-    assert find_demo_dir() == bundle / "demo_data"
-
-
-def test_demo_subset_selects_same_participant_as_full_demo(tmp_path):
-    import importlib.util
-
-    from smartwatch_fw.demo_tools import prepare_fitbit_demo
-
-    script = Path(__file__).resolve().parents[1] / "scripts" / "build_demo_subset.py"
-    spec = importlib.util.spec_from_file_location("build_demo_subset", script)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    full = _create_demo_dir(tmp_path / "full")
-    (full / "heart_rate.csv").write_text("start_time,value_1\n", encoding="utf-8")
-    subset = module.build_demo_subset(full, tmp_path / "subset")
-
-    full_id, full_files, _, _ = prepare_fitbit_demo(full, tmp_path / "out_full")
-    sub_id, sub_files, _, _ = prepare_fitbit_demo(subset, tmp_path / "out_subset")
-    assert full_id == sub_id == "1111111111"
-    assert (subset / "heart_rate.csv").exists()
-    assert full_files[0].read_bytes() == sub_files[0].read_bytes()
+    message = _RecordingMessageBox.shown[-1][2]
+    assert "Custody ledger: VALID" in message
+    assert "Evidence hash check: CHANGED" in message
+    assert "Evidence uploaded: data.csv" in message
+    assert "Forensic analysis started" in message
+    assert "Artefact triage time window checked off" in message
+    assert "PDF report opened" in message
+    assert "PDF downloaded: downloaded.pdf" in message
+    assert "evidence hashes changed" in message

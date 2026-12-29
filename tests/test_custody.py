@@ -50,6 +50,35 @@ def test_ingest_hashes_and_preserves_read_only_content_addressed_original(tmp_pa
     assert ingest["details"]["source_path"] == str(source.resolve())
 
 
+def test_evidence_hash_checks_record_changed_sources_and_unchanged_preserved_copy(
+    tmp_path,
+):
+    source = _csv(tmp_path / "source.csv")
+    case = CaseStore(tmp_path / "cases").create_case(
+        "hash-monitor", "examiner", "reference"
+    )
+    item = case.add_evidence(source)
+    source.write_text(
+        "timestamp,heart_rate\n2024-01-01T08:00:00Z,99\n",
+        encoding="utf-8",
+    )
+
+    result = case.check_evidence_integrity("after_source_edit")
+
+    checks = [
+        event for event in _records(case)
+        if event["action"] == "EVIDENCE_HASH_CHECK"
+        and event["details"]["phase"] == "after_source_edit"
+    ]
+    assert result == {"result": "CHANGED", "checked": 2}
+    assert {
+        (event["details"]["check_location"], event["details"]["result"])
+        for event in checks
+    } == {("source", "CHANGED"), ("preserved", "UNCHANGED")}
+    assert all(event["details"]["expected_sha256"] == item["sha256"] for event in checks)
+    assert case.verify()
+
+
 def test_analysis_verifies_before_and_after_and_hashes_outputs(tmp_path):
     source = _csv(tmp_path / "heart_rate.csv")
     store = CaseStore(tmp_path / "cases")
@@ -65,6 +94,12 @@ def test_analysis_verifies_before_and_after_and_hashes_outputs(tmp_path):
         if event["action"] == "VERIFIED"
     ]
     assert verified == ["before_analysis", "after_analysis"]
+    action_events = {
+        event["action"]: event for event in events
+        if event["action"] in {"ANALYSIS_STARTED", "analysis_complete"}
+    }
+    assert action_events["ANALYSIS_STARTED"]["details"]["evidence_integrity"] == "UNCHANGED"
+    assert action_events["analysis_complete"]["details"]["evidence_integrity"] == "UNCHANGED"
     for event in events:
         if event["action"] not in {"OUTPUT_HASH", "REPORT_GENERATED"}:
             continue
@@ -75,10 +110,10 @@ def test_analysis_verifies_before_and_after_and_hashes_outputs(tmp_path):
         output = case.root / event["artifact_id"]
         assert hashlib.sha256(output.read_bytes()).hexdigest() == event["artifact_sha256"]
     assert any(event["action"] == "REPORT_GENERATED" for event in events)
-    assert "Chain of custody" in (case.root / "report.html").read_text(encoding="utf-8")
-    assert "does not prove evidence was authentic when acquired" in (
-        case.root / "report.html"
-    ).read_text(encoding="utf-8").lower()
+    report_html = (case.root / "report.html").read_text(encoding="utf-8")
+    assert "Chain of custody" not in report_html
+    assert "Analysis parameters" not in report_html
+    assert "Method notes" not in report_html
 
 
 def test_modified_stored_evidence_is_refused_and_reported_in_ui(
