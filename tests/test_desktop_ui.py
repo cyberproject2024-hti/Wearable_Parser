@@ -131,7 +131,9 @@ def test_new_case_live_selection_requires_a_device_profile(qtbot, monkeypatch):
     )
 
     dialog.interface.setCurrentIndex(dialog.interface.findData("live"))
-    assert not dialog.live_profile.isHidden()
+    assert not dialog.live_connect_group.isHidden()
+    assert dialog.acquisition_detail.isHidden()
+    assert dialog.acquisition_detail_label.isHidden()
     dialog.accept()
     assert dialog.result() != QDialog.DialogCode.Accepted
     assert warnings
@@ -226,7 +228,7 @@ def test_main_window_starts_live_workflow_for_selected_profile(
                 "authority": "Consent",
                 "family": "Samsung Galaxy Watch / Fit",
                 "interface": "live",
-                "acquisition_detail": "Connect your device",
+                "acquisition_detail": "",
                 "live_acquisition_profile": "non_rooted_android",
                 "context": "",
             }

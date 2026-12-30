@@ -1,23 +1,61 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Callable, Sequence
+from threading import Event
+from typing import Sequence
 
 from PySide6.QtCore import QThread, Signal
 
 from smartwatch_fw import AnalysisCancelled, Case, service
 from live_acquisition.audit import AcquisitionAuditLog
+from live_acquisition.models import AcquisitionResult, DeviceInfo
+
+
+class DeviceDiscoveryWorker(QThread):
+    """Wait for an authorized device while keeping the desktop responsive."""
+
+    def __init__(
+        self,
+        platform: str,
+        audit: AcquisitionAuditLog,
+        *,
+        poll_interval: float = 2.0,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.platform = platform
+        self.audit = audit
+        self.poll_interval = poll_interval
+        self.devices: list[DeviceInfo] = []
+        self.error: Exception | None = None
+        self._cancel_requested = Event()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancel_requested.is_set()
+
+    def cancel(self) -> None:
+        self._cancel_requested.set()
+
+    def run(self) -> None:
+        try:
+            from live_acquisition.service import discover_devices
+
+            while not self._cancel_requested.is_set():
+                self.devices = discover_devices(self.platform, self.audit)
+                if self.devices:
+                    return
+                self._cancel_requested.wait(self.poll_interval)
+        except Exception as error:
+            self.error = error
 
 
 class LiveAcquisitionWorker(QThread):
     """Run a confirmed device acquisition without blocking the desktop UI."""
 
-    completed = Signal(object)
-    failed = Signal(str)
-
     def __init__(
         self,
-        device,
+        device: DeviceInfo,
         destination: str | Path,
         audit: AcquisitionAuditLog,
         *,
@@ -33,12 +71,14 @@ class LiveAcquisitionWorker(QThread):
         self.password = password
         self.selected_exports = tuple(selected_exports)
         self.profile = profile
+        self.result: AcquisitionResult | None = None
+        self.error: Exception | None = None
 
     def run(self) -> None:
         try:
             from live_acquisition.service import acquire_device
 
-            result = acquire_device(
+            self.result = acquire_device(
                 self.device,
                 self.destination,
                 self.audit,
@@ -46,9 +86,8 @@ class LiveAcquisitionWorker(QThread):
                 selected_exports=self.selected_exports,
                 profile=self.profile,
             )
-            self.completed.emit(result)
         except Exception as error:
-            self.failed.emit(f"{type(error).__name__}: {error}")
+            self.error = error
 
 
 class AnalysisWorker(QThread):

@@ -76,9 +76,10 @@ def test_desktop_live_interface_shows_device_profile(qtbot):
     live_index = dialog.interface.findData("live")
     dialog.interface.setCurrentIndex(live_index)
 
-    assert not dialog.live_profile.isHidden()
+    assert not dialog.live_connect_group.isHidden()
     assert not dialog.live_profile_scope.isHidden()
-    assert dialog.acquisition_detail.currentText() == "Connect your device"
+    assert dialog.acquisition_detail.isHidden()
+    assert dialog.acquisition_detail.currentText() == ""
     assert dialog.values()["live_data_acquisition"] is True
 
 
@@ -106,8 +107,8 @@ def test_live_case_acquisition_registers_files_in_custody(qtbot, tmp_path, monke
     monkeypatch.setattr(
         page,
         "_offer_live_acquisition_next_step",
-        lambda case_id, files, message: next_steps.append(
-            (case_id, files, message)
+        lambda case_id, files, message, download_directory=None: next_steps.append(
+            (case_id, files, message, download_directory)
         ),
     )
 
@@ -116,10 +117,54 @@ def test_live_case_acquisition_registers_files_in_custody(qtbot, tmp_path, monke
     registered = store.get_case(case.id).evidence
     assert any(item["sha256"] == result.sha256[evidence.name] for item in registered.values())
     assert store.verify(case.id)
-    assert next_steps == [(case.id, [evidence], result.message)]
+    assert next_steps == [(case.id, [evidence], result.message, None)]
 
 
-def test_live_acquisition_next_steps_export_or_open_analysis(
+def test_live_acquisition_files_are_saved_to_case_and_selected_directory(
+    qtbot, tmp_path
+):
+    from PySide6.QtWidgets import QProgressDialog
+    from desktop.pages.case_management import CaseManagementPage
+    from smartwatch_fw.casestore import CaseStore
+
+    store = CaseStore(tmp_path / "cases")
+    case = store.create_case("live-download-case", "examiner", "authority")
+    page = CaseManagementPage(store)
+    qtbot.addWidget(page)
+    staging = tmp_path / "staging"
+    source = staging / "ADB" / "SMS.txt"
+    source.parent.mkdir(parents=True)
+    source.write_text("authorized test fixture\n", encoding="utf-8")
+    selected_directory = tmp_path / "chosen-downloads"
+    selected_directory.mkdir()
+    status = QProgressDialog()
+    qtbot.addWidget(status)
+
+    copied, download_dir = page._save_live_acquisition_files(
+        case,
+        [source],
+        staging,
+        selected_directory,
+        "test-acquisition",
+        status,
+    )
+
+    assert copied == [
+        case.root / "intake" / "LIVE_test-acquisition" / "ADB" / "SMS.txt"
+    ]
+    exported = (
+        selected_directory
+        / "WearableParser_LiveEvidence_test-acquisition"
+        / "ADB"
+        / "SMS.txt"
+    )
+    assert download_dir == exported.parents[1]
+    assert copied[0].read_bytes() == source.read_bytes()
+    assert exported.read_bytes() == source.read_bytes()
+    assert store.verify(case.id)
+
+
+def test_live_acquisition_next_steps_choose_analysis_or_home(
     qtbot, tmp_path, monkeypatch
 ):
     from PySide6.QtWidgets import QMessageBox as QtMessageBox
@@ -127,7 +172,7 @@ def test_live_acquisition_next_steps_export_or_open_analysis(
     from desktop.pages.case_management import CaseManagementPage
     from smartwatch_fw.casestore import CaseStore
 
-    choice = {"label": "Go to analysis"}
+    choice = {"label": "Yes"}
 
     class Prompt:
         ButtonRole = QtMessageBox.ButtonRole
@@ -143,6 +188,9 @@ def test_live_acquisition_next_steps_export_or_open_analysis(
             pass
 
         def setInformativeText(self, _text):
+            pass
+
+        def setDefaultButton(self, _button):
             pass
 
         def addButton(self, label, _role):
@@ -164,30 +212,23 @@ def test_live_acquisition_next_steps_export_or_open_analysis(
     case = store.create_case("live-next-step-case", "examiner", "authority")
     page = CaseManagementPage(store)
     qtbot.addWidget(page)
+    home_requests = []
+    page.home_requested.connect(lambda: home_requests.append(True))
     evidence = tmp_path / "acquired.csv"
     evidence.write_text("timestamp,steps\n2026-01-01T00:00:00Z,10\n", encoding="utf-8")
-    export_root = tmp_path / "exports"
-    export_root.mkdir()
     monkeypatch.setattr(case_management, "QMessageBox", Prompt)
-    monkeypatch.setattr(
-        case_management.QFileDialog,
-        "getExistingDirectory",
-        lambda *_args, **_kwargs: str(export_root),
-    )
 
     page._offer_live_acquisition_next_step(
         case.id, [evidence], "Acquisition complete."
     )
     assert page.tabs.currentIndex() == 1
 
-    choice["label"] = "Save evidence to another folder..."
+    choice["label"] = "No"
     page._offer_live_acquisition_next_step(
         case.id, [evidence], "Acquisition complete."
     )
 
-    exported_files = list(export_root.glob("*_live_evidence_*/acquired.csv"))
-    assert len(exported_files) == 1
-    assert exported_files[0].read_bytes() == evidence.read_bytes()
+    assert home_requests == [True]
     assert store.verify(case.id)
 
 
@@ -673,6 +714,52 @@ def test_web_live_acquisition_response_field_names_match_helper():
     )
     assert "name: entry.name" in live_client_source
     assert 'entry.name.split("/").pop()' in live_client_source
+
+
+def test_android_discovery_uses_supported_adbutils_device_list_signature(
+    monkeypatch, tmp_path
+):
+    calls = []
+
+    class MockAdb:
+        def device_list(self):
+            calls.append(True)
+            return []
+
+    monkeypatch.setitem(sys.modules, "adbutils", SimpleNamespace(adb=MockAdb()))
+
+    from live_acquisition.adapters.android import discover
+
+    assert discover(AcquisitionAuditLog(tmp_path / "audit.jsonl")) == []
+    assert calls == [True]
+
+
+def test_desktop_device_discovery_waits_for_connection(monkeypatch, tmp_path):
+    from desktop.workers import DeviceDiscoveryWorker
+    from live_acquisition import service as acquisition_service
+
+    device = _device(
+        DevicePlatform.ANDROID, "14", device_id="connected-device", rooted=False
+    )
+    responses = iter(([], [device]))
+    calls = []
+
+    def discover(_platform, _audit):
+        calls.append(True)
+        return next(responses)
+
+    monkeypatch.setattr(acquisition_service, "discover_devices", discover)
+    worker = DeviceDiscoveryWorker(
+        "android",
+        AcquisitionAuditLog(tmp_path / "audit.jsonl"),
+        poll_interval=0.01,
+    )
+    worker.start()
+
+    assert worker.wait(2000)
+    assert worker.devices == [device]
+    assert len(calls) == 2
+    assert worker.error is None
 
 
 def test_sensitive_acquisition_items_are_not_selected_by_default(monkeypatch, tmp_path):

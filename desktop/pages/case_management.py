@@ -671,7 +671,10 @@ class CaseManagementPage(QWidget):
             self.refresh()
             if live_result is not None and copied:
                 self._offer_live_acquisition_next_step(
-                    case_id, copied, live_result.message
+                    case_id,
+                    copied,
+                    live_result.message,
+                    live_result.details.get("download_directory"),
                 )
             else:
                 QMessageBox.information(
@@ -721,19 +724,30 @@ class CaseManagementPage(QWidget):
                 f"{result.status.value.upper()}: {result.message}",
             )
             return
-        self._offer_live_acquisition_next_step(case_id, files, result.message)
+        self._offer_live_acquisition_next_step(
+            case_id,
+            files,
+            result.message,
+            result.details.get("download_directory"),
+        )
 
     def _offer_live_acquisition_next_step(
-        self, case_id: str, files: list[Path], acquisition_message: str
+        self,
+        case_id: str,
+        files: list[Path],
+        acquisition_message: str,
+        download_directory: str | Path | None = None,
     ) -> None:
         prompt = QMessageBox(self)
         prompt.setWindowTitle("Evidence acquired")
-        prompt.setText(
-            f"{len(files)} file(s) were downloaded to:\n"
+        prompt.setText("Start forensic analysis?")
+        prompt.setInformativeText(
+            f"{len(files)} file(s) were saved to the selected download folder:\n"
+            f"{download_directory or 'Not exported'}\n\n"
+            f"A custody copy is also stored in:\n"
             f"{self.case_store.case_path(case_id) / 'intake'}\n\n"
-            "The files are registered with the custody log."
+            f"{acquisition_message}"
         )
-        prompt.setInformativeText(acquisition_message)
         analysis_button = prompt.addButton(
             "Yes", QMessageBox.ButtonRole.YesRole
         )
@@ -750,6 +764,76 @@ class CaseManagementPage(QWidget):
             return
         if prompt.clickedButton() == home_button:
             self.home_requested.emit()
+
+    def _save_live_acquisition_files(
+        self,
+        case,
+        sources: list[Path],
+        staging_dir: Path,
+        download_parent: Path,
+        acquisition_id: str,
+        status: QProgressDialog,
+    ) -> tuple[list[Path], Path]:
+        intake_dir = case.root / "intake"
+        case_output_dir = intake_dir / f"LIVE_{acquisition_id}"
+        download_dir = (
+            download_parent / f"WearableParser_LiveEvidence_{acquisition_id}"
+        )
+        case_output_dir.mkdir(parents=True, exist_ok=False)
+        copied = []
+        exported = []
+        try:
+            download_dir.mkdir(parents=True, exist_ok=False)
+            for index, source in enumerate(sources, start=1):
+                status.setLabelText(
+                    f"Download: saving file {index} of {len(sources)}..."
+                )
+                QApplication.processEvents()
+                try:
+                    relative = source.relative_to(staging_dir).as_posix()
+                except ValueError:
+                    relative = source.name
+                if (
+                    not relative
+                    or "\\" in relative
+                    or relative.startswith("/")
+                    or ".." in Path(relative).parts
+                ):
+                    raise ValueError("Unsafe acquisition output path.")
+                relative_parts = Path(*relative.split("/"))
+                case_target = case_output_dir / relative_parts
+                download_target = download_dir / relative_parts
+                case_target.parent.mkdir(parents=True, exist_ok=True)
+                download_target.parent.mkdir(parents=True, exist_ok=True)
+                atomic_copy_file(source, case_target)
+                atomic_copy_file(source, download_target)
+                copied.append(case_target)
+                exported.append(download_target)
+
+            case.log(
+                "LIVE_EVIDENCE_EXPORTED",
+                destination=str(download_dir.resolve()),
+                files=[path.relative_to(download_dir).as_posix() for path in exported],
+            )
+        except Exception as error:
+            import shutil
+
+            cleanup_errors = []
+            for output_dir in (case_output_dir, download_dir):
+                if output_dir.exists():
+                    try:
+                        shutil.rmtree(output_dir)
+                    except OSError as cleanup_error:
+                        cleanup_errors.append(
+                            f"{output_dir}: {cleanup_error}"
+                        )
+            if cleanup_errors:
+                raise RuntimeError(
+                    f"Could not roll back failed evidence export ({error}); "
+                    + "; ".join(cleanup_errors)
+                ) from error
+            raise
+        return copied, download_dir
 
     def _run_live_acquisition(
         self, case_id: str, case_info: dict, profile: str
@@ -805,8 +889,6 @@ class CaseManagementPage(QWidget):
         from live_acquisition.audit import AcquisitionAuditLog
         from live_acquisition.policy import assess_device
         from live_acquisition.service import (
-            acquire_device,
-            discover_devices,
             list_exports,
         )
 
@@ -817,21 +899,33 @@ class CaseManagementPage(QWidget):
         )
         platform = "Android" if platform_id == "android" else "iPhone"
         audit = AcquisitionAuditLog(case.root / "live_acquisition.jsonl")
-        status = QProgressDialog("Waiting for device connection...", None, 0, 0, self)
+        status = QProgressDialog(
+            "Waiting for device connection...", "Cancel", 0, 0, self
+        )
         status.setWindowTitle("Live Data Acquisition")
         status.setMinimumDuration(0)
-        status.setCancelButton(None)
         status.setWindowModality(Qt.WindowModality.WindowModal)
         status.show()
         QApplication.processEvents()
-        try:
-            devices = discover_devices(platform_id, audit)
-        except (ImportError, OSError, RuntimeError, ValueError) as error:
-            status.close()
+        from desktop.workers import DeviceDiscoveryWorker
+
+        discovery_worker = DeviceDiscoveryWorker(
+            platform_id, audit, parent=self
+        )
+        status.canceled.connect(discovery_worker.cancel)
+        discovery_worker.finished.connect(status.close)
+        discovery_worker.start()
+        status.exec()
+        discovery_worker.wait()
+        discovery_worker.deleteLater()
+        if discovery_worker.error is not None:
+            error = discovery_worker.error
             QMessageBox.warning(self, "Device Discovery Failed", str(error))
             return [], None
-        status.close()
+        devices = discovery_worker.devices
         if not devices:
+            if discovery_worker.cancelled:
+                return [], None
             QMessageBox.information(
                 self,
                 "No Device Found",
@@ -954,6 +1048,27 @@ class CaseManagementPage(QWidget):
                 )
                 return [], None
 
+        download_parent_text = QFileDialog.getExistingDirectory(
+            self,
+            "Choose a folder for the acquired data",
+            str(self.default_export_dir),
+        )
+        if not download_parent_text:
+            QMessageBox.information(
+                self,
+                "Acquisition Cancelled",
+                "No download folder was selected, so acquisition was not started.",
+            )
+            return [], None
+        download_parent = Path(download_parent_text).expanduser().resolve()
+        if not download_parent.is_dir() or case.root.resolve() in download_parent.parents or download_parent == case.root.resolve():
+            QMessageBox.warning(
+                self,
+                "Invalid Download Folder",
+                "Choose an existing download folder outside the active case folder.",
+            )
+            return [], None
+
         from tempfile import TemporaryDirectory
 
         try:
@@ -966,6 +1081,7 @@ class CaseManagementPage(QWidget):
                 os_version=device.os_version,
             )
             with TemporaryDirectory(prefix="wearable-live-", dir=str(case.root)) as staging:
+                status.setCancelButton(None)
                 status.setLabelText(
                     "Acquisition started with ADB..."
                     if platform_id == "android"
@@ -984,56 +1100,35 @@ class CaseManagementPage(QWidget):
                     profile=profile,
                     parent=self,
                 )
-                outcome: dict[str, Any] = {}
-                worker.completed.connect(
-                    lambda result: (outcome.setdefault("result", result), status.close())
-                )
-                worker.failed.connect(
-                    lambda message: (outcome.setdefault("error", message), status.close())
-                )
-                        status.exec()
+                worker.finished.connect(status.close)
+                worker.start()
+                status.exec()
                 worker.wait()
-                if "error" in outcome:
-                    raise RuntimeError(outcome["error"])
-                result = outcome.get("result")
+                if worker.error is not None:
+                    raise worker.error
+                result = worker.result
                 if result is None:
                     raise RuntimeError("Acquisition stopped without a result.")
-                status.setLabelText("Download: saving evidence into the case...")
+                status.setLabelText(
+                    f"Download: saving evidence to {download_parent}..."
+                )
                 status.show()
                 QApplication.processEvents()
-                copied = []
-                intake_dir = case.root / "intake"
-                intake_dir.mkdir(exist_ok=True)
                 acquisition_id = uuid.uuid4().hex[:12]
-                for index, source in enumerate(result.files):
-                    try:
-                        relative = source.relative_to(Path(staging)).as_posix()
-                    except ValueError:
-                        relative = source.name
-                    if (
-                        not relative
-                        or "\\" in relative
-                        or relative.startswith("/")
-                        or ".." in Path(relative).parts
-                    ):
-                        raise ValueError("Unsafe acquisition output path.")
-                    dest = (
-                        intake_dir
-                        / f"LIVE_{acquisition_id}"
-                        / Path(*relative.split("/"))
+                if result.files:
+                    copied, download_dir = self._save_live_acquisition_files(
+                        case,
+                        list(result.files),
+                        Path(staging),
+                        download_parent,
+                        acquisition_id,
+                        status,
                     )
-                    if dest.exists():
-                        suffix = 2
-                        while True:
-                            candidate = dest.with_name(
-                                f"{dest.stem}_{suffix}{dest.suffix}"
-                            )
-                            if not candidate.exists():
-                                dest = candidate
-                                break
-                            suffix += 1
-                    atomic_copy_file(source, dest)
-                    copied.append(dest)
+                    result.details["download_directory"] = str(
+                        download_dir.resolve()
+                    )
+                else:
+                    copied = []
                 if password is not None:
                     password = ""
                 status.close()

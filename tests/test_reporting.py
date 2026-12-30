@@ -60,7 +60,7 @@ def test_acquisition_catalog_exposes_extracted_and_live_intake():
     assert catalog.INTERFACES["live"][0] == "Live Data Acquisition"
     assert set(catalog.INTERFACES) == {"device", "network", "live"}
     assert "other" not in catalog.INTERFACES
-    assert catalog.ACQUISITION_SUBTYPES["live"] == ["Connect your device"]
+    assert catalog.ACQUISITION_SUBTYPES["live"] == []
     assert catalog.ACQUISITION_SUBTYPES["device"] == ["CSV", "TSV", "ZIP", "TAR", "XLSX"]
     assert catalog.ACQUISITION_SUBTYPES["network"] == [
         "Device traffic",

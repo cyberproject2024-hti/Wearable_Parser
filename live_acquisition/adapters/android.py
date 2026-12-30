@@ -126,10 +126,13 @@ def discover(audit: AcquisitionAuditLog) -> list[DeviceInfo]:
 
     audit.command("adbutils device_list", platform="android")
     try:
-        devices = adbutils.adb.device_list(timeout=5)
+        devices = adbutils.adb.device_list()
     except Exception as error:
         raise RuntimeError(
-            f"ADB discovery failed ({type(error).__name__}); check the local ADB server and USB debugging authorization."
+            f"ADB discovery failed ({type(error).__name__}: {error}); "
+            "install Android Platform Tools, "
+            "ensure adb is available to this computer, start the ADB server with "
+            "'adb start-server', and authorize this USB computer on the device."
         ) from error
     found = []
     for device in devices:
@@ -354,7 +357,10 @@ def acquire_exports(
     context = {
         "schema_version": 1,
         "captured_at_utc": datetime.now(timezone.utc).isoformat(),
-        "capture_scope": "non-rooted Android device context for smartwatch companion-app evidence",
+        "capture_scope": (
+            "non-rooted Android device context and selected ADB and "
+            "smartwatch companion-app evidence"
+        ),
         "device": {
             "model": device_info.model,
             "os_version": device_info.os_version,
@@ -368,7 +374,7 @@ def acquire_exports(
         "adb_command_failures": command_failures,
         "limitations": [
             "Only package identifiers matching known companion-app names are retained.",
-            "Sensitive account, message, call-log, notification, contact, and bug-report items are opt-in.",
+            "ADB command outputs are individually selected; sensitive account, message, call-log, notification, contact, and bug-report items are opt-in.",
             "User-visible vendor exports are included only when individually selected.",
         ],
     }
@@ -414,7 +420,10 @@ def acquire_exports(
                     details={
                         "model": device_info.model,
                         "os_version": device_info.os_version,
-                        "metrics_source": "filtered device context and user-visible vendor exports",
+                        "metrics_source": (
+                            "filtered device context, allowlisted ADB outputs, "
+                            "and user-visible vendor exports"
+                        ),
                         "smartwatch_companion_packages": companion_packages,
                     },
                 )
@@ -575,7 +584,7 @@ def acquire_exports(
     )
     return AcquisitionResult(
         DeviceStatus.PARTIAL,
-        "Filtered Android device context and selected public vendor exports acquired. App-private health databases were not accessed.",
+        "Filtered Android device context, selected ADB outputs, and public vendor exports acquired. App-private health databases were not accessed.",
         files=tuple(copied),
         sha256=hashes,
         partial=True,
@@ -586,7 +595,10 @@ def acquire_exports(
             "locked": device_info.locked,
             "rooted": device_info.rooted,
             "wearable_os_version": device_info.wearable_os_version,
-            "metrics_source": "filtered device context and user-visible vendor exports",
+            "metrics_source": (
+                "filtered device context, allowlisted ADB outputs, "
+                "and user-visible vendor exports"
+            ),
             "smartwatch_companion_packages": companion_packages,
             "android_data_access": app_data_access,
             "adb_command_failures": command_failures,
