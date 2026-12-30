@@ -11,6 +11,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from pathlib import PurePosixPath, PureWindowsPath
 from urllib.parse import urlparse
 
 from .audit import AcquisitionAuditLog
@@ -25,6 +26,30 @@ from .service import (
 
 _MAX_REQUEST_BYTES = 1024 * 1024
 _BUNDLE_TTL_SECONDS = 15 * 60
+
+
+def _safe_relative_transfer_path(value: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError("A relative transfer path is required.")
+    if "\\" in value:
+        raise ValueError("Transfer paths must use '/' separators.")
+    if value.startswith("/") or PurePosixPath(value).is_absolute():
+        raise ValueError("Absolute paths and '..' are not allowed.")
+    if PureWindowsPath(value).is_absolute():
+        raise ValueError("Absolute paths and '..' are not allowed.")
+    path = Path(value)
+    if path.is_absolute() or ".." in path.parts or "." in path.parts:
+        raise ValueError("Absolute paths and '..' are not allowed.")
+    return path.as_posix()
+
+
+def _remove_transfer_directory(directory: Path) -> None:
+    for path in sorted(directory.rglob("*"), reverse=True):
+        if path.is_file():
+            path.unlink()
+        elif path.is_dir():
+            path.rmdir()
+    directory.rmdir()
 
 
 class HelperState:
@@ -63,11 +88,16 @@ class HelperState:
         transfer_id = secrets.token_urlsafe(24)
         with self._lock:
             self.cleanup_expired()
+            normalized_files = []
+            for item in files:
+                item = dict(item)
+                item["name"] = _safe_relative_transfer_path(item["name"])
+                normalized_files.append(item)
             self.transfers[transfer_id] = {
                 "directory": directory,
-                "files": {item["id"]: item for item in files},
+                "files": {item["id"]: item for item in normalized_files},
                 "created": time.monotonic(),
-                "remaining": {item["id"] for item in files},
+                "remaining": {item["id"] for item in normalized_files},
             }
         return transfer_id
 
@@ -80,10 +110,7 @@ class HelperState:
         ]
         for transfer_id in expired:
             item = self.transfers.pop(transfer_id)
-            for path in item["directory"].glob("*"):
-                if path.is_file():
-                    path.unlink()
-            item["directory"].rmdir()
+            _remove_transfer_directory(item["directory"])
 
     def take_file(self, transfer_id: str, file_id: str) -> Path | None:
         with self._lock:
@@ -95,7 +122,11 @@ class HelperState:
             if item is None:
                 return None
             transfer["remaining"].remove(file_id)
-            return transfer["directory"] / item["name"]
+            relative = _safe_relative_transfer_path(item["name"])
+            path = transfer["directory"] / Path(*relative.split("/"))
+            if transfer["directory"] not in path.parents:
+                return None
+            return path
 
     def finish_file_transfer(self, transfer_id: str) -> None:
         with self._lock:
@@ -103,10 +134,7 @@ class HelperState:
             if transfer is None or transfer["remaining"]:
                 return
             self.transfers.pop(transfer_id)
-        for path in transfer["directory"].glob("*"):
-            if path.is_file():
-                path.unlink()
-        transfer["directory"].rmdir()
+        _remove_transfer_directory(transfer["directory"])
 
 
 def _device_to_dict(device: DeviceInfo) -> dict:
@@ -197,6 +225,13 @@ class LiveHelperHandler(BaseHTTPRequestHandler):
         ):
             self._send_error_json(400, "Selected exports must be a list of filenames.")
             return
+        try:
+            selected_exports = [
+                _safe_relative_transfer_path(item) for item in selected_exports
+            ]
+        except ValueError as error:
+            self._send_error_json(400, str(error))
+            return
         if not self.state.consume_pairing_token(self.headers.get("X-Pairing-Token")):
             self._send_error_json(401, "Pairing token is missing, invalid, or already used.")
             return
@@ -258,21 +293,28 @@ class LiveHelperHandler(BaseHTTPRequestHandler):
                 profile=profile,
             )
         except Exception:
-            for path in transfer_directory.glob("*"):
-                if path.is_file():
-                    path.unlink()
-            transfer_directory.rmdir()
+            _remove_transfer_directory(transfer_directory)
             raise
         files = []
         for path in result.files:
-            digest = result.sha256.get(path.name)
+            try:
+                relative_name = _safe_relative_transfer_path(
+                    path.relative_to(transfer_directory).as_posix()
+                )
+            except ValueError:
+                raise
+            except Exception:
+                relative_name = _safe_relative_transfer_path(path.name)
+            digest = result.sha256.get(relative_name)
+            if not digest:
+                digest = result.sha256.get(path.name)
             if not digest:
                 raise RuntimeError(f"Acquired file has no recorded SHA-256: {path.name}")
             file_id = secrets.token_urlsafe(18)
             files.append(
                 {
                     "id": file_id,
-                    "name": path.name,
+                    "name": relative_name,
                     "size": path.stat().st_size,
                     "sha256": digest,
                 }
@@ -281,7 +323,7 @@ class LiveHelperHandler(BaseHTTPRequestHandler):
             self.state.add_transfer(transfer_directory, files) if files else None
         )
         if not files:
-            transfer_directory.rmdir()
+            _remove_transfer_directory(transfer_directory)
         self._send_json(
             200,
             {

@@ -10,6 +10,7 @@ from typing import Any
 from PySide6.QtCore import QSignalBlocker, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -591,7 +592,32 @@ class CaseManagementPage(QWidget):
             copied = []
             self.evidence_progress_bar.setValue(0)
             for index, src in enumerate(files, start=1):
-                dest = intake_dir / src.name
+                try:
+                    relative = src.relative_to(intake_dir).as_posix()
+                except ValueError:
+                    relative = src.name
+                if (
+                    not relative
+                    or "\\" in relative
+                    or relative.startswith("/")
+                    or ".." in Path(relative).parts
+                ):
+                    raise ValueError("Unsafe evidence registration path.")
+                dest = (
+                    src
+                    if src.resolve().is_relative_to(intake_dir.resolve())
+                    else intake_dir / Path(*relative.split("/"))
+                )
+                if dest.exists() and src.resolve() != dest.resolve():
+                    suffix = 2
+                    while True:
+                        candidate = dest.with_name(
+                            f"{dest.stem}_{suffix}{dest.suffix}"
+                        )
+                        if not candidate.exists():
+                            dest = candidate
+                            break
+                        suffix += 1
                 if src.resolve() != dest.resolve():
                     atomic_copy_file(src, dest)
                 case.add_evidence(dest, surface=values["interface"])
@@ -613,13 +639,21 @@ class CaseManagementPage(QWidget):
                 timezone=values["timezone"],
             )
             if live_result is not None:
+                live_files_relative = []
+                for path in live_result.files:
+                    try:
+                        live_files_relative.append(
+                            path.relative_to(intake_dir).as_posix()
+                        )
+                    except ValueError:
+                        live_files_relative.append(path.name)
                 case.log(
                     "LIVE_ACQUISITION_RESULT",
                     profile=values.get("live_acquisition_profile"),
                     status=live_result.status.value,
                     partial=live_result.partial,
                     message=live_result.message,
-                    files=[path.name for path in live_result.files],
+                    files=live_files_relative,
                     files_sha256=live_result.sha256,
                     details=live_result.details,
                 )
@@ -643,13 +677,20 @@ class CaseManagementPage(QWidget):
             case = self.case_store.get_case(case_id)
             for path in files:
                 case.add_evidence(path, surface="live")
+            intake_dir = case.root / "intake"
+            relative_files = []
+            for path in files:
+                try:
+                    relative_files.append(path.relative_to(intake_dir).as_posix())
+                except ValueError:
+                    relative_files.append(path.name)
             case.log(
                 "LIVE_ACQUISITION_RESULT",
                 profile=profile,
                 status=result.status.value,
                 partial=result.partial,
                 message=result.message,
-                files=[path.name for path in files],
+                files=relative_files,
                 files_sha256=result.sha256,
                 details=result.details,
             )
@@ -706,7 +747,31 @@ class CaseManagementPage(QWidget):
         try:
             export_dir.mkdir(parents=True, exist_ok=False)
             for source in files:
-                atomic_copy_file(source, export_dir / source.name)
+                try:
+                    relative = source.relative_to(
+                        self.case_store.get_case(case_id).root / "intake"
+                    ).as_posix()
+                except ValueError:
+                    relative = source.name
+                if (
+                    not relative
+                    or "\\" in relative
+                    or relative.startswith("/")
+                    or ".." in Path(relative).parts
+                ):
+                    raise ValueError("Unsafe evidence export path.")
+                dest = export_dir / Path(*relative.split("/"))
+                if dest.exists():
+                    suffix = 2
+                    while True:
+                        candidate = dest.with_name(
+                            f"{dest.stem}_{suffix}{dest.suffix}"
+                        )
+                        if not candidate.exists():
+                            dest = candidate
+                            break
+                        suffix += 1
+                atomic_copy_file(source, dest)
             case = self.case_store.get_case(case_id)
             case.log(
                 "LIVE_EVIDENCE_EXPORTED",
@@ -815,13 +880,15 @@ class CaseManagementPage(QWidget):
             return [], AcquisitionResult(DeviceStatus.UNSUPPORTED, str(error))
         assessment = assess_device(device)
         export_names: list[str] = []
+        export_entries: list[dict] = []
         if platform_id == "android":
             try:
                 exports = list_exports(device, audit)
             except (ImportError, OSError, RuntimeError, ValueError) as error:
                 QMessageBox.warning(self, "Device Inspection Failed", str(error))
                 return [], None
-            export_names = [entry["name"] for entry in exports]
+            export_entries = list(exports)
+            export_names = [str(entry["name"]) for entry in export_entries]
 
         capabilities = (
             "\n".join(f"Can acquire: {value}" for value in assessment.can_acquire)
@@ -850,19 +917,40 @@ class CaseManagementPage(QWidget):
 
         selected_exports: list[str] = []
         if platform_id == "android":
-            export_options = ["Device/app context only", *export_names]
-            export_name, accepted = QInputDialog.getItem(
-                self,
-                "Select vendor export",
-                "Choose a public export or collect filtered device/app context",
-                export_options,
-                0,
-                False,
+            chooser = QDialog(self)
+            chooser.setWindowTitle("Select acquisition items")
+            chooser_layout = QVBoxLayout(chooser)
+            chooser_layout.addWidget(
+                QLabel("Select one or more items. Sensitive items are unticked.")
             )
-            if not accepted:
+            checkboxes = []
+            context_checkbox = QCheckBox("Device/app context only")
+            context_checkbox.setChecked(True)
+            chooser_layout.addWidget(context_checkbox)
+            checkboxes.append(("Device/app context only", context_checkbox))
+            for entry in export_entries:
+                name = str(entry["name"])
+                checkbox = QCheckBox(name)
+                if entry.get("sensitive"):
+                    checkbox.setChecked(False)
+                else:
+                    checkbox.setChecked(bool(entry.get("default_checked", False)))
+                chooser_layout.addWidget(checkbox)
+                checkboxes.append((name, checkbox))
+            buttons = QDialogButtonBox(
+                QDialogButtonBox.StandardButton.Ok
+                | QDialogButtonBox.StandardButton.Cancel
+            )
+            buttons.accepted.connect(chooser.accept)
+            buttons.rejected.connect(chooser.reject)
+            chooser_layout.addWidget(buttons)
+            if chooser.exec() != QDialog.DialogCode.Accepted:
                 return [], None
-            if export_name != "Device/app context only":
-                selected_exports = [export_name]
+            selected_exports = [
+                name
+                for name, checkbox in checkboxes
+                if name != "Device/app context only" and checkbox.isChecked()
+            ]
 
         proceed = QMessageBox.question(
             self,
@@ -916,7 +1004,32 @@ class CaseManagementPage(QWidget):
                 intake_dir.mkdir(exist_ok=True)
                 acquisition_id = uuid.uuid4().hex[:12]
                 for index, source in enumerate(result.files):
-                    dest = intake_dir / f"LIVE_{acquisition_id}_{index:04d}_{source.name}"
+                    try:
+                        relative = source.relative_to(Path(staging)).as_posix()
+                    except ValueError:
+                        relative = source.name
+                    if (
+                        not relative
+                        or "\\" in relative
+                        or relative.startswith("/")
+                        or ".." in Path(relative).parts
+                    ):
+                        raise ValueError("Unsafe acquisition output path.")
+                    dest = (
+                        intake_dir
+                        / f"LIVE_{acquisition_id}"
+                        / Path(*relative.split("/"))
+                    )
+                    if dest.exists():
+                        suffix = 2
+                        while True:
+                            candidate = dest.with_name(
+                                f"{dest.stem}_{suffix}{dest.suffix}"
+                            )
+                            if not candidate.exists():
+                                dest = candidate
+                                break
+                            suffix += 1
                     atomic_copy_file(source, dest)
                     copied.append(dest)
                 if password is not None:

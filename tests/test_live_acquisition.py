@@ -403,7 +403,12 @@ def test_android_export_listing_uses_only_safe_user_visible_files(monkeypatch, t
         AcquisitionAuditLog(tmp_path / "audit.jsonl"),
     )
 
-    assert [item["name"] for item in exports] == [
+    public_exports = [
+        item["name"]
+        for item in exports
+        if item["kind"] == "pull"
+    ]
+    assert public_exports == [
         "Download/health.csv",
         "Documents/backup.json",
     ]
@@ -470,10 +475,10 @@ def test_android_export_is_hashed_after_transfer(monkeypatch, tmp_path):
     )
 
     assert result.status == DeviceStatus.PARTIAL
-    assert (tmp_path / "output" / "Download__health.csv").read_bytes().startswith(
+    assert (tmp_path / "output" / "Download" / "health.csv").read_bytes().startswith(
         b"timestamp,steps"
     )
-    assert result.sha256["Download__health.csv"] == hashlib.sha256(contents).hexdigest()
+    assert result.sha256["Download/health.csv"] == hashlib.sha256(contents).hexdigest()
 
 
 def test_android_context_only_capture_filters_companion_apps_and_hashes_output(
@@ -487,6 +492,8 @@ def test_android_context_only_capture_filters_companion_apps_and_hashes_output(
                 return (
                     "package:com.fitbit.FitbitMobile\n"
                     "package:com.sec.android.app.shealth\n"
+                        "package:com.coveiot.android.boat\n"
+                        "package:com.crrepa.band.dafit\n"
                     "package:com.example.messaging\n"
                 )
             raise AssertionError(f"Unexpected shell command: {command}")
@@ -518,6 +525,8 @@ def test_android_context_only_capture_filters_companion_apps_and_hashes_output(
     context = json.loads(context_path.read_text(encoding="utf-8"))
     assert result.status == DeviceStatus.PARTIAL
     assert context["smartwatch_companion_packages"] == [
+        "com.coveiot.android.boat",
+        "com.crrepa.band.dafit",
         "com.fitbit.FitbitMobile",
         "com.sec.android.app.shealth",
     ]
@@ -658,3 +667,88 @@ def test_web_live_acquisition_response_field_names_match_helper():
     assert "preview.device?.assessment?.reason" in main_source
     assert "result.details?.model" in main_source
     assert "result.details?.os_version" in main_source
+
+    live_client_source = (repository_root / "js" / "liveAcquisitionClient.js").read_text(
+        encoding="utf-8"
+    )
+    assert "name: entry.name" in live_client_source
+    assert 'entry.name.split("/").pop()' in live_client_source
+
+
+def test_sensitive_acquisition_items_are_not_selected_by_default(monkeypatch, tmp_path):
+    class MockDevice:
+        def shell(self, command, timeout):
+            if command.startswith("find "):
+                return ""
+            raise AssertionError(f"Unexpected shell command: {command}")
+
+    fake_adbutils = SimpleNamespace(
+        adb=SimpleNamespace(device=lambda **_kwargs: MockDevice())
+    )
+    monkeypatch.setitem(sys.modules, "adbutils", fake_adbutils)
+
+    from live_acquisition.adapters.android import list_exports
+
+    exports = list_exports(
+        _device(DevicePlatform.ANDROID, "14", trusted=True),
+        AcquisitionAuditLog(tmp_path / "audit.jsonl"),
+    )
+    sensitive_names = {
+        "SMS.txt",
+        "Call_Logs.txt",
+        "Contacts.txt",
+        "User_Accounts.txt",
+        "Full_Notifications.txt",
+        "Notification_History_Status.txt",
+        "Bugreport.zip",
+    }
+    for item in exports:
+        name = str(item["name"])
+        if any(name.endswith(sensitive_name) for sensitive_name in sensitive_names):
+            assert item["sensitive"] is True
+            assert item["default_checked"] is False
+
+    repository_root = Path(__file__).resolve().parents[2]
+    main_source = (repository_root / "js" / "main.js").read_text(encoding="utf-8")
+    desktop_source = (
+        repository_root
+        / "Wearable_Parser"
+        / "desktop"
+        / "pages"
+        / "case_management.py"
+    ).read_text(encoding="utf-8")
+    assert "ex.sensitive" in main_source
+    assert "Sensitive items are unticked" in desktop_source
+
+
+def test_duplicate_acquisition_filenames_get_unique_targets(tmp_path):
+    from live_acquisition.adapters.ios import _unique_target
+
+    first = tmp_path / "same.txt"
+    first.write_text("first", encoding="utf-8")
+    second = _unique_target(first)
+    assert second != first
+    assert second.name == "same_2.txt"
+
+
+def test_absolute_and_parent_acquisition_paths_are_rejected(tmp_path):
+    from live_acquisition.helper import HelperState, _safe_relative_transfer_path
+
+    for unsafe in ("/tmp/evidence.txt", "../evidence.txt", "a/../../evidence.txt"):
+        try:
+            _safe_relative_transfer_path(unsafe)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Unsafe path accepted: {unsafe}")
+
+    state = HelperState("https://example.test", tmp_path / "audit.jsonl")
+    try:
+        state.add_transfer(
+            tmp_path,
+            [{"id": "file-1", "name": "../evidence.txt"}],
+        )
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Unsafe transfer path accepted.")

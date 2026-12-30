@@ -66,7 +66,7 @@ def validate_acquisition_profile(
 
 def list_exports(
     device: DeviceInfo, audit: AcquisitionAuditLog
-) -> list[dict[str, str]]:
+) -> list[dict[str, object]]:
     if device.platform != DevicePlatform.ANDROID:
         return []
     adapter = importlib.import_module(".adapters.android", __package__)

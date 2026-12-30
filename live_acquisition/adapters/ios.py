@@ -5,11 +5,39 @@ import hashlib
 import re
 import shutil
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from ..audit import AcquisitionAuditLog
 from ..models import AcquisitionResult, DeviceInfo, DevicePlatform, DeviceStatus
+
+_COVE_DOMAIN = "AppDomain-com.coveiot.ios.boat.prod"
+
+
+def _safe_relative_path(value: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError("A relative output path is required.")
+    if "\\" in value:
+        raise ValueError("Output paths must use '/' separators.")
+    if value.startswith("/") or PurePosixPath(value).is_absolute():
+        raise ValueError("Absolute paths and '..' are not allowed.")
+    if PureWindowsPath(value).is_absolute():
+        raise ValueError("Absolute paths and '..' are not allowed.")
+    path = Path(value)
+    if path.is_absolute() or ".." in path.parts or "." in path.parts:
+        raise ValueError("Absolute paths and '..' are not allowed.")
+    return path.as_posix()
+
+
+def _unique_target(path: Path) -> Path:
+    if not path.exists():
+        return path
+    index = 2
+    while True:
+        candidate = path.with_name(f"{path.stem}_{index}{path.suffix}")
+        if not candidate.exists():
+            return candidate
+        index += 1
 
 
 def _bool_or_none(value: Any) -> bool | None:
@@ -156,8 +184,12 @@ async def _encrypted_backup(
                     )
 
                 def health_files_only(entry) -> bool:
-                    return "health" in str(entry.domain or "").lower() or (
-                        "health" in str(entry.relative_path or "").lower()
+                    domain = str(entry.domain or "")
+                    relative_path = str(entry.relative_path or "")
+                    return (
+                        "health" in domain.lower()
+                        or "health" in relative_path.lower()
+                        or domain == _COVE_DOMAIN
                     )
 
                 audit.command(
@@ -189,12 +221,19 @@ async def _encrypted_backup(
             decryptor.test_decryption()
             extracted_dir = backup_dir / "decrypted-health"
             extracted_dir.mkdir()
-            count = decryptor.extract_files(
+            health_count = decryptor.extract_files(
                 relative_paths_like="%health%",
                 output_folder=str(extracted_dir),
                 preserve_folders=True,
                 domain_subfolders=True,
             )
+            cove_count = decryptor.extract_files(
+                domain_like=_COVE_DOMAIN,
+                output_folder=str(extracted_dir),
+                preserve_folders=True,
+                domain_subfolders=True,
+            )
+            count = health_count + cove_count
         finally:
             decryptor._cleanup()
 
@@ -203,23 +242,27 @@ async def _encrypted_backup(
         for index, source in enumerate(sorted(device_backup.rglob("*"))):
             if not source.is_file():
                 continue
-            safe_name = (
-                source.name
-                if re.fullmatch(r"[A-Za-z0-9._-]{1,120}", source.name)
-                else hashlib.sha256(source.name.encode("utf-8")).hexdigest() + ".bin"
+            relative = _safe_relative_path(
+                source.relative_to(backup_root).as_posix()
             )
-            target = destination / f"ios_backup_{index:05d}_{safe_name}"
+            target = _unique_target(
+                destination
+                / "ios_backup"
+                / Path(*relative.split("/"))
+            )
             shutil.copy2(source, target)
             preserved.append(target)
-        for index, source in enumerate(sorted((backup_dir / "decrypted-health").rglob("*"))):
+        for source in sorted(extracted_dir.rglob("*")):
             if not source.is_file():
                 continue
-            safe_name = (
-                source.name
-                if re.fullmatch(r"[A-Za-z0-9._-]{1,120}", source.name)
-                else hashlib.sha256(source.name.encode("utf-8")).hexdigest() + ".bin"
+            relative = _safe_relative_path(
+                source.relative_to(extracted_dir).as_posix()
             )
-            target = destination / f"ios_health_{index:05d}_{safe_name}"
+            target = _unique_target(
+                destination
+                / "ios_health"
+                / Path(*relative.split("/"))
+            )
             shutil.copy2(source, target)
             preserved.append(target)
         for path in preserved:
@@ -227,13 +270,14 @@ async def _encrypted_backup(
             with path.open("rb") as handle:
                 for block in iter(lambda: handle.read(1024 * 1024), b""):
                     digest.update(block)
-            hashes[path.name] = digest.hexdigest()
+            relative = _safe_relative_path(path.relative_to(destination).as_posix())
+            hashes[relative] = digest.hexdigest()
             audit.record(
                 "FILE_SHA256",
                 platform="ios",
                 device_id=device_info.device_id,
-                file=path.name,
-                sha256=hashes[path.name],
+                file=relative,
+                sha256=hashes[relative],
             )
         status = DeviceStatus.PARTIAL if count == 0 else DeviceStatus.READY
         return AcquisitionResult(
@@ -255,6 +299,8 @@ async def _encrypted_backup(
                 "jailbroken": device_info.jailbroken,
                 "backup_encrypted": True,
                 "health_files_extracted": count,
+                "cove_domain": _COVE_DOMAIN,
+                "cove_files_extracted": cove_count,
                 "apple_watch_data": "only data already synced to this iPhone",
             },
         )
