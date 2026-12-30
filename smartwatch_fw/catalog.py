@@ -16,7 +16,7 @@ ACQUISITION_SUBTYPES = {
         "XLSX",
     ],
     "network": ["Device traffic", "BLE logs (.pcap, .pcapng)"],
-    "live": ["Connect your device"],
+    "live": [],
 }
 # family: (type, examples, companion app, device route, cloud route, network route)
 FAMILIES = {

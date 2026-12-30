@@ -10,6 +10,7 @@ from typing import Any
 from PySide6.QtCore import QSignalBlocker, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
+    QProgressDialog,
     QPushButton,
     QTabWidget,
     QTableWidget,
@@ -73,7 +75,10 @@ class NewCaseDialog(QDialog):
         self.live_profile.addItem("Non-rooted Android", "non_rooted_android")
         self.live_profile.addItem("Non-jailbroken iPhone", "non_jailbroken_iphone")
         self.live_profile.addItem("Jailbroken iPhone", "jailbroken_iphone")
-        self.live_profile.setVisible(False)
+        self.live_connect_group = QGroupBox("Connect your device")
+        live_connect_layout = QFormLayout(self.live_connect_group)
+        live_connect_layout.addRow("Device type", self.live_profile)
+        self.live_connect_group.setVisible(False)
         self.context = QPlainTextEdit()
         self.context.setMaximumHeight(90)
         layout.addRow("Case ID (optional)", self.case_id)
@@ -81,8 +86,9 @@ class NewCaseDialog(QDialog):
         layout.addRow("Requesting officer / reference", self.authority)
         layout.addRow("Wearable family", self.family)
         layout.addRow("Acquisition interface", self.interface)
-        layout.addRow("Acquisition type", self.acquisition_detail)
-        layout.addRow("Connect your device", self.live_profile)
+        self.acquisition_detail_label = QLabel("Acquisition type")
+        layout.addRow(self.acquisition_detail_label, self.acquisition_detail)
+        layout.addRow(self.live_connect_group)
         layout.addRow("Context", self.context)
         self.interface.currentIndexChanged.connect(self.update_acquisition_details)
         buttons = QDialogButtonBox(
@@ -97,7 +103,10 @@ class NewCaseDialog(QDialog):
         interface = self.interface.currentData()
         self.acquisition_detail.clear()
         self.acquisition_detail.addItems(ACQUISITION_SUBTYPES.get(interface, []))
-        self.live_profile.setVisible(interface == "live")
+        is_live = interface == "live"
+        self.live_connect_group.setVisible(is_live)
+        self.acquisition_detail_label.setVisible(not is_live)
+        self.acquisition_detail.setVisible(not is_live)
 
     def accept(self) -> None:
         if (
@@ -128,6 +137,7 @@ class NewCaseDialog(QDialog):
 class CaseManagementPage(QWidget):
     new_case_requested = Signal()
     case_opened = Signal(str)
+    home_requested = Signal()
 
     def __init__(
         self,
@@ -658,12 +668,17 @@ class CaseManagementPage(QWidget):
                     details=live_result.details,
                 )
             self.timezone = values["timezone"]
-            QMessageBox.information(
-                self,
-                "Evidence Registered",
-                f"Successfully registered {len(copied)} evidence file(s) into case {case_id}.",
-            )
             self.refresh()
+            if live_result is not None and copied:
+                self._offer_live_acquisition_next_step(
+                    case_id, copied, live_result.message
+                )
+            else:
+                QMessageBox.information(
+                    self,
+                    "Evidence Registered",
+                    f"Successfully registered {len(copied)} evidence file(s) into case {case_id}.",
+                )
         except Exception as error:
             QMessageBox.critical(self, "Add Evidence Failed", str(error))
 
@@ -714,16 +729,16 @@ class CaseManagementPage(QWidget):
         prompt = QMessageBox(self)
         prompt.setWindowTitle("Evidence acquired")
         prompt.setText(
-            f"{len(files)} file(s) were saved in this user's case folder and "
-            "registered with the custody log."
+            f"{len(files)} file(s) were downloaded to:\n"
+            f"{self.case_store.case_path(case_id) / 'intake'}\n\n"
+            "The files are registered with the custody log."
         )
         prompt.setInformativeText(acquisition_message)
-        save_button = prompt.addButton(
-            "Save evidence to another folder...", QMessageBox.ButtonRole.ActionRole
-        )
         analysis_button = prompt.addButton(
-            "Go to analysis", QMessageBox.ButtonRole.AcceptRole
+            "Yes", QMessageBox.ButtonRole.YesRole
         )
+        home_button = prompt.addButton("No", QMessageBox.ButtonRole.NoRole)
+        prompt.setDefaultButton(analysis_button)
         prompt.exec()
 
         if prompt.clickedButton() == analysis_button:
@@ -731,59 +746,10 @@ class CaseManagementPage(QWidget):
             self.status_label.setText(
                 "Acquired evidence is registered and ready for forensic analysis."
             )
+            self.case_opened.emit(case_id)
             return
-        if prompt.clickedButton() != save_button:
-            return
-
-        destination = QFileDialog.getExistingDirectory(
-            self, "Choose an evidence export folder", str(self.default_export_dir)
-        )
-        if not destination:
-            return
-
-        export_dir = Path(destination) / (
-            f"{case_id}_live_evidence_{uuid.uuid4().hex[:8]}"
-        )
-        try:
-            export_dir.mkdir(parents=True, exist_ok=False)
-            for source in files:
-                try:
-                    relative = source.relative_to(
-                        self.case_store.get_case(case_id).root / "intake"
-                    ).as_posix()
-                except ValueError:
-                    relative = source.name
-                if (
-                    not relative
-                    or "\\" in relative
-                    or relative.startswith("/")
-                    or ".." in Path(relative).parts
-                ):
-                    raise ValueError("Unsafe evidence export path.")
-                dest = export_dir / Path(*relative.split("/"))
-                if dest.exists():
-                    suffix = 2
-                    while True:
-                        candidate = dest.with_name(
-                            f"{dest.stem}_{suffix}{dest.suffix}"
-                        )
-                        if not candidate.exists():
-                            dest = candidate
-                            break
-                        suffix += 1
-                atomic_copy_file(source, dest)
-            case = self.case_store.get_case(case_id)
-            case.log(
-                "LIVE_EVIDENCE_EXPORTED",
-                destination=str(export_dir),
-                files=[path.name for path in files],
-            )
-        except (OSError, ValueError) as error:
-            QMessageBox.critical(self, "Evidence Export Failed", str(error))
-            return
-        QMessageBox.information(
-            self, "Evidence Saved", f"Evidence was copied to:\n{export_dir}"
-        )
+        if prompt.clickedButton() == home_button:
+            self.home_requested.emit()
 
     def _run_live_acquisition(
         self, case_id: str, case_info: dict, profile: str
@@ -851,11 +817,20 @@ class CaseManagementPage(QWidget):
         )
         platform = "Android" if platform_id == "android" else "iPhone"
         audit = AcquisitionAuditLog(case.root / "live_acquisition.jsonl")
+        status = QProgressDialog("Waiting for device connection...", None, 0, 0, self)
+        status.setWindowTitle("Live Data Acquisition")
+        status.setMinimumDuration(0)
+        status.setCancelButton(None)
+        status.setWindowModality(Qt.WindowModality.WindowModal)
+        status.show()
+        QApplication.processEvents()
         try:
             devices = discover_devices(platform_id, audit)
         except (ImportError, OSError, RuntimeError, ValueError) as error:
+            status.close()
             QMessageBox.warning(self, "Device Discovery Failed", str(error))
             return [], None
+        status.close()
         if not devices:
             QMessageBox.information(
                 self,
@@ -991,14 +966,41 @@ class CaseManagementPage(QWidget):
                 os_version=device.os_version,
             )
             with TemporaryDirectory(prefix="wearable-live-", dir=str(case.root)) as staging:
-                result = acquire_device(
+                status.setLabelText(
+                    "Acquisition started with ADB..."
+                    if platform_id == "android"
+                    else "Acquisition started..."
+                )
+                status.show()
+                QApplication.processEvents()
+                from desktop.workers import LiveAcquisitionWorker
+
+                worker = LiveAcquisitionWorker(
                     device,
                     staging,
                     audit,
                     password=password,
                     selected_exports=selected_exports,
                     profile=profile,
+                    parent=self,
                 )
+                outcome: dict[str, Any] = {}
+                worker.completed.connect(
+                    lambda result: (outcome.setdefault("result", result), status.close())
+                )
+                worker.failed.connect(
+                    lambda message: (outcome.setdefault("error", message), status.close())
+                )
+                        status.exec()
+                worker.wait()
+                if "error" in outcome:
+                    raise RuntimeError(outcome["error"])
+                result = outcome.get("result")
+                if result is None:
+                    raise RuntimeError("Acquisition stopped without a result.")
+                status.setLabelText("Download: saving evidence into the case...")
+                status.show()
+                QApplication.processEvents()
                 copied = []
                 intake_dir = case.root / "intake"
                 intake_dir.mkdir(exist_ok=True)
@@ -1034,8 +1036,10 @@ class CaseManagementPage(QWidget):
                     copied.append(dest)
                 if password is not None:
                     password = ""
+                status.close()
                 return copied, result
         except (OSError, RuntimeError, ValueError) as error:
+            status.close()
             if password is not None:
                 password = ""
             message = (

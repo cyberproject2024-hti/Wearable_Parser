@@ -6,6 +6,49 @@ from typing import Callable, Sequence
 from PySide6.QtCore import QThread, Signal
 
 from smartwatch_fw import AnalysisCancelled, Case, service
+from live_acquisition.audit import AcquisitionAuditLog
+
+
+class LiveAcquisitionWorker(QThread):
+    """Run a confirmed device acquisition without blocking the desktop UI."""
+
+    completed = Signal(object)
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        device,
+        destination: str | Path,
+        audit: AcquisitionAuditLog,
+        *,
+        password: str | None = None,
+        selected_exports: Sequence[str] = (),
+        profile: str,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.device = device
+        self.destination = Path(destination)
+        self.audit = audit
+        self.password = password
+        self.selected_exports = tuple(selected_exports)
+        self.profile = profile
+
+    def run(self) -> None:
+        try:
+            from live_acquisition.service import acquire_device
+
+            result = acquire_device(
+                self.device,
+                self.destination,
+                self.audit,
+                password=self.password,
+                selected_exports=self.selected_exports,
+                profile=self.profile,
+            )
+            self.completed.emit(result)
+        except Exception as error:
+            self.failed.emit(f"{type(error).__name__}: {error}")
 
 
 class AnalysisWorker(QThread):

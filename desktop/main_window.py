@@ -78,6 +78,9 @@ class MainWindow(QMainWindow):
         self.home_page.open_case_requested.connect(self.open_case)
         self.case_page.new_case_requested.connect(self.create_case)
         self.case_page.case_opened.connect(self.open_case)
+        self.case_page.home_requested.connect(
+            lambda: (self.refresh_cases(), self.navigation.setCurrentRow(0))
+        )
         self.settings_page.settings_saved.connect(self.apply_settings)
         apply_theme(QApplication.instance(), settings.appearance)
         self.home_page.delete_case_requested.connect(self.delete_case)

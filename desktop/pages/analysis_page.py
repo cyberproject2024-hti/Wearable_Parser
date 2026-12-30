@@ -76,9 +76,11 @@ class AddEvidenceDialog(QDialog):
         self.live_profile.addItem("Non-rooted Android", "non_rooted_android")
         self.live_profile.addItem("Non-jailbroken iPhone", "non_jailbroken_iphone")
         self.live_profile.addItem("Jailbroken iPhone", "jailbroken_iphone")
-        self.live_profile.setVisible(False)
-        layout.addWidget(self.live_profile)
-        self.live_acquisition_opt_in.toggled.connect(self.live_profile.setVisible)
+        self.live_connect_group = QGroupBox("Connect your device")
+        live_connect_layout = QFormLayout(self.live_connect_group)
+        live_connect_layout.addRow("Device type", self.live_profile)
+        self.live_connect_group.setVisible(False)
+        layout.addWidget(self.live_connect_group)
         self.live_profile_scope = QLabel(
             "Supported live profiles: non-rooted Android and non-jailbroken iPhone. "
             "Android captures filtered device basics, known smartwatch companion-app "
@@ -136,7 +138,8 @@ class AddEvidenceDialog(QDialog):
         form.addRow("Acquisition interface", self.interface)
 
         self.acquisition_detail = QComboBox()
-        form.addRow("Acquisition type", self.acquisition_detail)
+        self.acquisition_detail_label = QLabel("Acquisition type")
+        form.addRow(self.acquisition_detail_label, self.acquisition_detail)
 
         self.timezone = QComboBox()
         tz_list = sorted(available_timezones())
@@ -185,8 +188,10 @@ class AddEvidenceDialog(QDialog):
         self.acquisition_detail.addItems(ACQUISITION_SUBTYPES.get(interface, []))
         is_live = interface == "live"
         self.live_acquisition_opt_in.setChecked(is_live)
-        self.live_profile.setVisible(is_live)
+        self.live_connect_group.setVisible(is_live)
         self.live_profile_scope.setVisible(is_live)
+        self.acquisition_detail_label.setVisible(not is_live)
+        self.acquisition_detail.setVisible(not is_live)
 
     def _select_files(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
