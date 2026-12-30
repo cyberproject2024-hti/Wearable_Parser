@@ -634,3 +634,27 @@ def test_helper_requires_and_consumes_one_time_pairing_token(tmp_path, capsys):
     assert not state.consume_pairing_token(old_token)
     assert state.pairing_token != old_token
     capsys.readouterr()
+
+
+def test_web_live_acquisition_response_field_names_match_helper():
+    from live_acquisition.helper import _device_to_dict
+
+    device = _device(
+        DevicePlatform.ANDROID,
+        "14",
+        model="Example Watch",
+        trusted=True,
+    )
+    response_device = _device_to_dict(device)
+    assert response_device["device_id"] == "mock-device"
+    assert response_device["model"] == "Example Watch"
+    assert "reason" in response_device["assessment"]
+
+    repository_root = Path(__file__).resolve().parents[2]
+    main_source = (repository_root / "js" / "main.js").read_text(encoding="utf-8")
+    assert "d.device_id" in main_source
+    assert "d.model" in main_source
+    assert "ex.name" in main_source
+    assert "preview.device?.assessment?.reason" in main_source
+    assert "result.details?.model" in main_source
+    assert "result.details?.os_version" in main_source
