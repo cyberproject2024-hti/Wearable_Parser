@@ -193,6 +193,7 @@ class CaseStore:
             "evidence": [],
             "context": "",
             "acquisition_detail": "",
+            "live_acquisition_profile": "",
             "provenance_note": "",
             "reports": [],
             "custody_error": "",
@@ -242,6 +243,10 @@ class CaseStore:
                     details["interface"] = info.get("interface", details["interface"])
                     details["acquisition_detail"] = info.get(
                         "acquisition_detail", details["acquisition_detail"]
+                    )
+                    details["live_acquisition_profile"] = info.get(
+                        "live_acquisition_profile",
+                        details["live_acquisition_profile"],
                     )
                     details["context"] = info.get(
                         "context", info.get("note", details["context"])

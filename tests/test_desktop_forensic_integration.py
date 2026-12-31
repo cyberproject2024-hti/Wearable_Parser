@@ -96,8 +96,45 @@ def test_analysis_worker_cancellation(qtbot, tmp_path):
         worker.start()
 
 
-def test_add_evidence_dialog_intake_context_and_acquisition_types(qtbot, tmp_path):
-    dialog = AddEvidenceDialog(default_timezone="Asia/Kolkata")
+def test_case_management_analysis_includes_nested_live_evidence(
+    qtbot, tmp_path, monkeypatch
+):
+    store = CaseStore(tmp_path / "cases")
+    case = store.create_case("nested-live-evidence", "examiner", "reference")
+    evidence = _create_sample_csv(
+        case.root / "intake" / "LIVE_acquisition" / "heart_rate.csv"
+    )
+    case.add_evidence(evidence, surface="live")
+    page = CaseManagementPage(store, timezone="UTC")
+    qtbot.addWidget(page)
+    page.refresh()
+    page.case_table.selectRow(0)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *_args, **_kwargs: None)
+
+    page.run_analysis_on_selected_case()
+    worker = page.active_worker
+    assert worker is not None
+    with qtbot.waitSignal(worker.finished, timeout=15000) as blocker:
+        pass
+
+    assert [item["name"] for item in blocker.args[0]["meta"]["input_evidence"]] == [
+        "heart_rate.csv"
+    ]
+    assert len(blocker.args[0]["samples"]) == 6
+
+
+def test_add_evidence_dialog_keeps_case_metadata_read_only(qtbot, tmp_path):
+    dialog = AddEvidenceDialog(
+        default_timezone="Asia/Kolkata",
+        case_metadata={
+            "family": "Fitbit / Google Pixel Watch",
+            "interface": "network",
+            "acquisition_detail": "BLE logs (.pcap, .pcapng)",
+            "context": "Test case context",
+            "tz": "Asia/Kolkata",
+            "live_acquisition_profile": "non_rooted_android",
+        },
+    )
     qtbot.addWidget(dialog)
 
     file1 = _create_sample_csv(tmp_path / "file1.csv")
@@ -110,24 +147,22 @@ def test_add_evidence_dialog_intake_context_and_acquisition_types(qtbot, tmp_pat
     assert len(dialog.files()) == 2
     assert "2 file(s) selected" in dialog.summary_label.text()
 
-    dialog.family.setCurrentText("Fitbit / Google Pixel Watch")
-    dialog.interface.setCurrentIndex(dialog.interface.findData("network"))
-    assert dialog.acquisition_detail.currentText() == "Device traffic"
-    assert not hasattr(dialog, "guidance")
-    assert not hasattr(dialog, "provenance")
-
-    dialog.context.setPlainText("Test case context")
+    assert dialog.acquisition_detail.currentText() == "BLE logs (.pcap, .pcapng)"
+    assert dialog.live_connect_group.title() == "Device Connected"
+    assert dialog.live_profile.currentText() == "Non-rooted Android"
+    assert not dialog.live_profile.isEnabled()
+    assert not dialog.family.isEnabled()
+    assert not dialog.interface.isEnabled()
+    assert not dialog.acquisition_detail.isEnabled()
+    assert not dialog.timezone.isEnabled()
+    assert dialog.context.isReadOnly()
     values = dialog.values()
     assert values["files"] == [file1, file2]
     assert values["family"] == "Fitbit / Google Pixel Watch"
-    assert values["acquisition_detail"] == "Device traffic"
+    assert values["acquisition_detail"] == "BLE logs (.pcap, .pcapng)"
     assert values["context"] == "Test case context"
-
-    dialog.interface.setCurrentIndex(dialog.interface.findData("network"))
-    assert [
-        dialog.acquisition_detail.itemText(i)
-        for i in range(dialog.acquisition_detail.count())
-    ] == ["Device traffic", "BLE logs (.pcap, .pcapng)"]
+    assert values["timezone"] == "Asia/Kolkata"
+    assert values["live_data_acquisition"] is False
 
 
 def test_add_evidence_dialog_prefills_case_intake_metadata(qtbot):
@@ -149,6 +184,11 @@ def test_add_evidence_dialog_prefills_case_intake_metadata(qtbot):
     assert values["acquisition_detail"] == "BLE logs (.pcap, .pcapng)"
     assert values["context"] == "Case intake context"
     assert values["timezone"] == "Asia/Kolkata"
+    assert not dialog.family.isEnabled()
+    assert not dialog.interface.isEnabled()
+    assert dialog.context.isReadOnly()
+    assert dialog.live_profile.currentText() == "None"
+    assert values["live_data_acquisition"] is False
 
 
 def test_case_management_add_evidence_and_analysis_flow(qtbot, tmp_path, monkeypatch):

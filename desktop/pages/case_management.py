@@ -647,6 +647,7 @@ class CaseManagementPage(QWidget):
                 acquisition_detail=values.get("acquisition_detail", ""),
                 context=values.get("context", values.get("provenance_note", "")),
                 timezone=values["timezone"],
+                live_acquisition_profile=values.get("live_acquisition_profile", ""),
             )
             if live_result is not None:
                 live_files_relative = []
@@ -1158,7 +1159,7 @@ class CaseManagementPage(QWidget):
         case = self.case_store.get_case(case_id)
         intake_dir = case.root / "intake"
         files = (
-            [path for path in intake_dir.iterdir() if path.is_file()]
+            [path for path in intake_dir.rglob("*") if path.is_file()]
             if intake_dir.exists()
             else []
         )

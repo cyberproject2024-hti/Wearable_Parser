@@ -201,6 +201,7 @@ def test_main_window_creates_case_with_intake_custody(qtbot, tmp_path, monkeypat
     assert details["family"] == "Fitbit"
     assert details["acquisition_detail"] == "App backup"
     assert details["context"] == "source context"
+    assert details["tz"] == settings.timezone
 
 
 def test_main_window_starts_live_workflow_for_selected_profile(
@@ -243,6 +244,9 @@ def test_main_window_starts_live_workflow_for_selected_profile(
     window.create_case()
 
     assert started == [("live-case", "non_rooted_android")]
+    details = window.case_store.case_info("live-case")
+    assert details["live_acquisition_profile"] == "non_rooted_android"
+    assert details["tz"] == settings.timezone
 
 
 def test_settings_page_persists_and_emits_updated_settings(

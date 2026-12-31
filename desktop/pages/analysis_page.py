@@ -46,7 +46,7 @@ from smartwatch_fw.custody import (
 
 log = logging.getLogger(__name__)
 class AddEvidenceDialog(QDialog):
-    """Dialog allowing examiner to select evidence files/folders/zips and set metadata."""
+    """Select evidence files and review the case's read-only intake metadata."""
 
     def __init__(
         self,
@@ -62,35 +62,20 @@ class AddEvidenceDialog(QDialog):
 
         layout = QVBoxLayout(self)
 
-        self.live_acquisition_opt_in = QCheckBox("Live Data Acquisition")
-        self.live_acquisition_opt_in.setChecked(False)
-        self.live_acquisition_opt_in.setVisible(False)
-        self.live_acquisition_opt_in.setToolTip(
-            "Off by default. When selected, the application will ask for authority, "
-            "device choice, and confirmation before connecting."
-        )
-        layout.addWidget(self.live_acquisition_opt_in)
         self.live_profile = QComboBox()
-        self.live_profile.addItem("Select device profile…", "")
+        self.live_profile.addItem("None", "")
         self.live_profile.addItem("Rooted Android", "rooted_android")
         self.live_profile.addItem("Non-rooted Android", "non_rooted_android")
         self.live_profile.addItem("Non-jailbroken iPhone", "non_jailbroken_iphone")
         self.live_profile.addItem("Jailbroken iPhone", "jailbroken_iphone")
-        self.live_connect_group = QGroupBox("Connect your device")
+        profile = case_metadata.get("live_acquisition_profile")
+        profile_index = self.live_profile.findData(profile or "")
+        self.live_profile.setCurrentIndex(max(profile_index, 0))
+        self.live_profile.setEnabled(False)
+        self.live_connect_group = QGroupBox("Device Connected")
         live_connect_layout = QFormLayout(self.live_connect_group)
         live_connect_layout.addRow("Device type", self.live_profile)
-        self.live_connect_group.setVisible(False)
         layout.addWidget(self.live_connect_group)
-        self.live_profile_scope = QLabel(
-            "Supported live profiles: non-rooted Android and non-jailbroken iPhone. "
-            "Android captures filtered device basics, known smartwatch companion-app "
-            "package IDs, and any public export you select. It does not collect private "
-            "app databases, messages, calls, notifications, accounts, or usage history."
-        )
-        self.live_profile_scope.setWordWrap(True)
-        self.live_profile_scope.setVisible(False)
-        layout.addWidget(self.live_profile_scope)
-        self.live_acquisition_opt_in.toggled.connect(self.live_profile_scope.setVisible)
 
         # File intake section
         files_group = QGroupBox("Evidence Source Files (or Directory / ZIP)")
@@ -126,6 +111,7 @@ class AddEvidenceDialog(QDialog):
         family = case_metadata.get("family")
         if family and self.family.findText(str(family)) >= 0:
             self.family.setCurrentText(str(family))
+        self.family.setEnabled(False)
         form.addRow("Wearable family", self.family)
 
         self.interface = QComboBox()
@@ -135,11 +121,13 @@ class AddEvidenceDialog(QDialog):
         interface_index = self.interface.findData(interface)
         if interface_index >= 0:
             self.interface.setCurrentIndex(interface_index)
+        self.interface.setEnabled(False)
         form.addRow("Acquisition interface", self.interface)
 
         self.acquisition_detail = QComboBox()
         self.acquisition_detail_label = QLabel("Acquisition type")
         form.addRow(self.acquisition_detail_label, self.acquisition_detail)
+        self.acquisition_detail.setEnabled(False)
 
         self.timezone = QComboBox()
         tz_list = sorted(available_timezones())
@@ -149,6 +137,7 @@ class AddEvidenceDialog(QDialog):
             self.timezone.setCurrentText(case_timezone)
         elif self.timezone.findText("UTC") >= 0:
             self.timezone.setCurrentText("UTC")
+        self.timezone.setEnabled(False)
         form.addRow("Report timezone", self.timezone)
 
         self.context = QPlainTextEdit()
@@ -157,6 +146,7 @@ class AddEvidenceDialog(QDialog):
         self.context.setPlainText(
             str(case_metadata.get("context") or case_metadata.get("provenance_note") or "")
         )
+        self.context.setReadOnly(True)
         form.addRow("Context", self.context)
 
         layout.addWidget(meta_group)
@@ -186,10 +176,8 @@ class AddEvidenceDialog(QDialog):
         interface = self.interface.currentData()
         self.acquisition_detail.clear()
         self.acquisition_detail.addItems(ACQUISITION_SUBTYPES.get(interface, []))
+        self.acquisition_detail.setEnabled(False)
         is_live = interface == "live"
-        self.live_acquisition_opt_in.setChecked(is_live)
-        self.live_connect_group.setVisible(is_live)
-        self.live_profile_scope.setVisible(is_live)
         self.acquisition_detail_label.setVisible(not is_live)
         self.acquisition_detail.setVisible(not is_live)
 
@@ -258,17 +246,7 @@ class AddEvidenceDialog(QDialog):
             self.summary_label.setText("No files selected.")
 
     def _validate_and_accept(self) -> None:
-        if (
-            self.interface.currentData() == "live"
-            and not self.live_profile.currentData()
-        ):
-            QMessageBox.warning(
-                self,
-                "Device Profile Required",
-                "Select a device profile for live acquisition.",
-            )
-            return
-        if not self._selected_files and not self.live_acquisition_opt_in.isChecked():
+        if not self._selected_files:
             QMessageBox.warning(
                 self,
                 "No Evidence Files",
@@ -288,7 +266,7 @@ class AddEvidenceDialog(QDialog):
             "acquisition_detail": self.acquisition_detail.currentText(),
             "timezone": self.timezone.currentText(),
             "context": self.context.toPlainText().strip(),
-            "live_data_acquisition": self.interface.currentData() == "live",
+            "live_data_acquisition": False,
             "live_acquisition_profile": self.live_profile.currentData(),
         }
 

@@ -56,31 +56,32 @@ def test_core_acquisition_import_does_not_load_device_libraries():
     )
 
 
-def test_desktop_live_acquisition_is_opt_in_by_default(qtbot):
-    dialog = AddEvidenceDialog()
+def test_desktop_add_evidence_does_not_repeat_live_acquisition(qtbot):
+    dialog = AddEvidenceDialog(
+        case_metadata={
+            "interface": "live",
+            "live_acquisition_profile": AcquisitionProfile.NON_ROOTED_ANDROID.value,
+        }
+    )
     qtbot.addWidget(dialog)
 
-    assert not dialog.live_acquisition_opt_in.isChecked()
     assert dialog.values()["live_data_acquisition"] is False
     assert dialog.live_profile.count() == 5
     assert dialog.live_profile.itemData(1) == AcquisitionProfile.ROOTED_ANDROID.value
     assert dialog.live_profile.itemData(2) == AcquisitionProfile.NON_ROOTED_ANDROID.value
     assert dialog.live_profile.itemData(3) == AcquisitionProfile.NON_JAILBROKEN_IPHONE.value
     assert dialog.live_profile.itemData(4) == AcquisitionProfile.JAILBROKEN_IPHONE.value
+    assert dialog.live_profile.currentData() == AcquisitionProfile.NON_ROOTED_ANDROID.value
+    assert not dialog.live_profile.isEnabled()
+    assert dialog.live_connect_group.title() == "Device Connected"
 
 
-def test_desktop_live_interface_shows_device_profile(qtbot):
-    dialog = AddEvidenceDialog()
+def test_add_evidence_for_non_live_case_shows_no_connected_device(qtbot):
+    dialog = AddEvidenceDialog(case_metadata={"interface": "device"})
     qtbot.addWidget(dialog)
 
-    live_index = dialog.interface.findData("live")
-    dialog.interface.setCurrentIndex(live_index)
-
-    assert not dialog.live_connect_group.isHidden()
-    assert not dialog.live_profile_scope.isHidden()
-    assert dialog.acquisition_detail.isHidden()
-    assert dialog.acquisition_detail.currentText() == ""
-    assert dialog.values()["live_data_acquisition"] is True
+    assert dialog.live_profile.currentText() == "None"
+    assert dialog.values()["live_data_acquisition"] is False
 
 
 def test_live_case_acquisition_registers_files_in_custody(qtbot, tmp_path, monkeypatch):

@@ -108,6 +108,8 @@ class MainWindow(QMainWindow):
                 interface=values["interface"],
                 acquisition_detail=values.get("acquisition_detail", ""),
                 context=values.get("context", values.get("provenance_note", "")),
+                timezone=self.settings.timezone,
+                live_acquisition_profile=values.get("live_acquisition_profile", ""),
             )
         except (OSError, ValueError) as error:
             QMessageBox.critical(self, "Case not created", str(error))
