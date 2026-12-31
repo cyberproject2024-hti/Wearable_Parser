@@ -93,13 +93,39 @@ def test_live_case_acquisition_registers_files_in_custody(qtbot, tmp_path, monke
     case = store.create_case("live-intake-case", "examiner", "authority")
     page = CaseManagementPage(store)
     qtbot.addWidget(page)
-    evidence = tmp_path / "acquired.csv"
+    evidence = case.root / "intake" / "LIVE_test-acquisition" / "acquired.csv"
+    evidence.parent.mkdir(parents=True)
     evidence.write_text("timestamp,steps\n2026-01-01T00:00:00Z,10\n", encoding="utf-8")
+    digest = hashlib.sha256(evidence.read_bytes()).hexdigest()
+    from live_acquisition.manifest import build_manifest
+
+    manifest, manifest_digest = build_manifest(
+        acquisition_id="test-acquisition",
+        acquisition_method="live_adb",
+        package_path="intake/LIVE_test-acquisition",
+        device={"model": "test"},
+        selected_options={},
+        files=[
+            {
+                "path": "acquired.csv",
+                "source_path": "/sdcard/Download/acquired.csv",
+                "acquisition_method": "user_export",
+                "bytes": evidence.stat().st_size,
+                "sha256_host": digest,
+                "sha256_intake": digest,
+            }
+        ],
+    )
     result = AcquisitionResult(
         DeviceStatus.READY,
         "Acquisition complete.",
         files=(evidence,),
-        sha256={evidence.name: hashlib.sha256(evidence.read_bytes()).hexdigest()},
+        sha256={evidence.name: digest},
+        details={
+            "acquisition_id": "test-acquisition",
+            "acquisition_manifest": manifest,
+            "manifest_sha256": manifest_digest,
+        },
     )
     monkeypatch.setattr(
         page, "_run_live_acquisition", lambda *_args: ([evidence], result)
@@ -118,7 +144,11 @@ def test_live_case_acquisition_registers_files_in_custody(qtbot, tmp_path, monke
     registered = store.get_case(case.id).evidence
     assert any(item["sha256"] == result.sha256[evidence.name] for item in registered.values())
     assert store.verify(case.id)
-    assert next_steps == [(case.id, [evidence], result.message, None)]
+    assert len(next_steps) == 1
+    assert next_steps[0][:2] == (case.id, [evidence])
+    assert "Profile: non_rooted_android" in next_steps[0][2]
+    assert "Manifest SHA-256:" in next_steps[0][2]
+    assert next_steps[0][3] is None
 
 
 def test_live_acquisition_files_are_saved_to_case_and_selected_directory(
@@ -136,6 +166,34 @@ def test_live_acquisition_files_are_saved_to_case_and_selected_directory(
     source = staging / "ADB" / "SMS.txt"
     source.parent.mkdir(parents=True)
     source.write_text("authorized test fixture\n", encoding="utf-8")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    from live_acquisition.manifest import build_manifest
+
+    manifest, _ = build_manifest(
+        acquisition_id="test-acquisition",
+        acquisition_method="live_adb",
+        package_path="intake/LIVE_test-acquisition",
+        device={"model": "test"},
+        selected_options={"include_device_context": True},
+        files=[
+            {
+                "path": "ADB/SMS.txt",
+                "source_path": "content query --uri content://sms",
+                "acquisition_method": "adb_shell",
+                "bytes": source.stat().st_size,
+                "sha256_host": digest,
+                "sha256_intake": digest,
+            }
+        ],
+    )
+    result = SimpleNamespace(
+        details={
+            "acquisition_id": "test-acquisition",
+            "acquisition_manifest": manifest,
+        }
+    )
+    audit = AcquisitionAuditLog(tmp_path / "acquisition-audit.jsonl")
+    audit.record("DEVICE_COMMAND", command="content query", platform="android")
     selected_directory = tmp_path / "chosen-downloads"
     selected_directory.mkdir()
     status = QProgressDialog()
@@ -147,6 +205,9 @@ def test_live_acquisition_files_are_saved_to_case_and_selected_directory(
         staging,
         selected_directory,
         "test-acquisition",
+        audit,
+        0,
+        result,
         status,
     )
 
@@ -162,6 +223,25 @@ def test_live_acquisition_files_are_saved_to_case_and_selected_directory(
     assert download_dir == exported.parents[1]
     assert copied[0].read_bytes() == source.read_bytes()
     assert exported.read_bytes() == source.read_bytes()
+    manifest_path = (
+        case.root / "acquisitions" / "test-acquisition" / "manifest.json"
+    )
+    manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest_data["files"][0]["sha256_intake"] == digest
+    assert manifest_data["acquisition_method"] == "live_adb"
+    from live_acquisition.manifest import package_sha256
+
+    assert manifest_data["package_sha256"] == package_sha256(
+        manifest_data["files"]
+    )
+    assert any(
+        event["action"] == "LIVE_ACQUISITION_AUDIT_LINK"
+        and event["details"]["manifest_sha256"]
+        for event in (
+            json.loads(line)
+            for line in (case.root / "custody.jsonl").read_text().splitlines()
+        )
+    )
     assert store.verify(case.id)
 
 
@@ -444,6 +524,12 @@ def test_android_export_listing_uses_only_safe_user_visible_files(monkeypatch, t
         _device(DevicePlatform.ANDROID, "14", trusted=True),
         AcquisitionAuditLog(tmp_path / "audit.jsonl"),
     )
+    assert not any(str(item["name"]).startswith(("Download/", "Documents/")) for item in exports)
+    exports = list_exports(
+        _device(DevicePlatform.ANDROID, "14", trusted=True),
+        AcquisitionAuditLog(tmp_path / "audit.jsonl"),
+        include_vendor_exports=True,
+    )
 
     public_exports = [
         item["name"]
@@ -454,12 +540,40 @@ def test_android_export_listing_uses_only_safe_user_visible_files(monkeypatch, t
         "Download/health.csv",
         "Documents/backup.json",
     ]
+    property_dump = next(item for item in exports if item["name"] == "ADB/Device_Properties.txt")
+    assert "full getprop property dump" in property_dump["display_name"]
+
+
+def test_bluetooth_snoop_is_an_explicit_sensitive_opt_in(monkeypatch, tmp_path):
+    class MockDevice:
+        def shell(self, command, timeout):
+            if "btsnoop_hci.log" in command:
+                return "/sdcard/btsnoop_hci.log"
+            if command.startswith("find "):
+                return ""
+            return ""
+
+    monkeypatch.setitem(
+        sys.modules,
+        "adbutils",
+        SimpleNamespace(adb=SimpleNamespace(device=lambda **_kwargs: MockDevice())),
+    )
+    from live_acquisition.adapters.android import list_exports
+
+    exports = list_exports(
+        _device(DevicePlatform.ANDROID, "14", trusted=True),
+        AcquisitionAuditLog(tmp_path / "audit.jsonl"),
+    )
+    snoop = next(item for item in exports if item["name"] == "ADB/Bluetooth_Snoop.log")
+    assert snoop["kind"] == "pull"
+    assert snoop["sensitive"] is True
+    assert snoop["default_checked"] is False
 
 
 def test_android_disconnect_during_export_returns_partial_status(monkeypatch, tmp_path):
     class MockDevice:
         def shell(self, command, timeout):
-            if command == "find /sdcard/Download -maxdepth 1 -type f":
+            if command == "find /sdcard/Download -type f":
                 return "/sdcard/Download/health.csv"
             return ""
 
@@ -480,6 +594,7 @@ def test_android_disconnect_during_export_returns_partial_status(monkeypatch, tm
         tmp_path / "output",
         ["Download/health.csv"],
         AcquisitionAuditLog(tmp_path / "audit.jsonl"),
+        include_vendor_exports=True,
     )
 
     assert result.status == DeviceStatus.DISCONNECTED
@@ -492,8 +607,15 @@ def test_android_export_is_hashed_after_transfer(monkeypatch, tmp_path):
 
     class MockDevice:
         def shell(self, command, timeout):
-            if command == "find /sdcard/Download -maxdepth 1 -type f":
+            if command == "find /sdcard/Download -type f":
                 return "/sdcard/Download/health.csv"
+            if command.startswith("sha256sum "):
+                return (
+                    f"{hashlib.sha256(contents).hexdigest()}  "
+                    "/sdcard/Download/health.csv"
+                )
+            if command.startswith("stat -c %Y "):
+                return "1767225600"
             return ""
 
         class sync:
@@ -514,6 +636,7 @@ def test_android_export_is_hashed_after_transfer(monkeypatch, tmp_path):
         tmp_path / "output",
         ["Download/health.csv"],
         AcquisitionAuditLog(tmp_path / "audit.jsonl"),
+        include_vendor_exports=True,
     )
 
     assert result.status == DeviceStatus.PARTIAL
@@ -521,6 +644,49 @@ def test_android_export_is_hashed_after_transfer(monkeypatch, tmp_path):
         b"timestamp,steps"
     )
     assert result.sha256["Download/health.csv"] == hashlib.sha256(contents).hexdigest()
+    manifest = result.details["acquisition_manifest"]
+    item = next(entry for entry in manifest["files"] if entry["path"] == "Download/health.csv")
+    assert manifest["acquisition_method"] == "live_adb"
+    assert item["acquisition_method"] == "user_export"
+    assert item["device_sha256"] == item["sha256_host"]
+    assert item["device_host_hash_match"] is True
+    assert item["device_mtime_utc"] != "NOT_AVAILABLE"
+    from live_acquisition.manifest import manifest_sha256
+
+    assert result.details["manifest_sha256"] == manifest_sha256(manifest)
+
+
+def test_android_context_checkbox_omits_context_artifact_when_unchecked(
+    monkeypatch, tmp_path
+):
+    class MockDevice:
+        def shell(self, command, timeout):
+            if command == "pm list packages -3":
+                return ""
+            if command.startswith("find "):
+                return ""
+            return ""
+
+    monkeypatch.setitem(
+        sys.modules,
+        "adbutils",
+        SimpleNamespace(adb=SimpleNamespace(device=lambda **_kwargs: MockDevice())),
+    )
+    from live_acquisition.adapters.android import acquire_exports
+
+    result = acquire_exports(
+        _device(DevicePlatform.ANDROID, "14", trusted=True, rooted=False),
+        tmp_path / "output",
+        [],
+        AcquisitionAuditLog(tmp_path / "audit.jsonl"),
+        include_device_context=False,
+    )
+
+    assert result.status == DeviceStatus.PARTIAL
+    assert not any(path.name == "android_smartwatch_context.json" for path in result.files)
+    assert result.details["acquisition_manifest"]["selected_options"][
+        "include_device_context"
+    ] is False
 
 
 def test_android_context_only_capture_filters_companion_apps_and_hashes_output(
@@ -538,6 +704,8 @@ def test_android_context_only_capture_filters_companion_apps_and_hashes_output(
                         "package:com.crrepa.band.dafit\n"
                     "package:com.example.messaging\n"
                 )
+            if command.startswith("dumpsys package "):
+                return ""
             raise AssertionError(f"Unexpected shell command: {command}")
 
     fake_adbutils = SimpleNamespace(
@@ -563,10 +731,14 @@ def test_android_context_only_capture_filters_companion_apps_and_hashes_output(
         AcquisitionAuditLog(tmp_path / "audit.jsonl"),
     )
 
-    context_path = result.files[0]
+    context_path = next(
+        path for path in result.files if path.name == "android_smartwatch_context.json"
+    )
     context = json.loads(context_path.read_text(encoding="utf-8"))
     assert result.status == DeviceStatus.PARTIAL
-    assert context["smartwatch_companion_packages"] == [
+    assert [
+        app["package"] for app in context["smartwatch_companion_packages"]
+    ] == [
         "com.coveiot.android.boat",
         "com.crrepa.band.dafit",
         "com.fitbit.FitbitMobile",
@@ -789,6 +961,8 @@ def test_sensitive_acquisition_items_are_not_selected_by_default(monkeypatch, tm
         "Full_Notifications.txt",
         "Notification_History_Status.txt",
         "Bugreport.zip",
+        "Device_Properties.txt",
+        "Third_Party_Applications.txt",
     }
     for item in exports:
         name = str(item["name"])

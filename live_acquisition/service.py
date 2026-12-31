@@ -65,12 +65,17 @@ def validate_acquisition_profile(
 
 
 def list_exports(
-    device: DeviceInfo, audit: AcquisitionAuditLog
+    device: DeviceInfo,
+    audit: AcquisitionAuditLog,
+    *,
+    include_vendor_exports: bool = False,
 ) -> list[dict[str, object]]:
     if device.platform != DevicePlatform.ANDROID:
         return []
     adapter = importlib.import_module(".adapters.android", __package__)
-    return adapter.list_exports(device, audit)
+    return adapter.list_exports(
+        device, audit, include_vendor_exports=include_vendor_exports
+    )
 
 
 def acquire_device(
@@ -80,6 +85,8 @@ def acquire_device(
     *,
     password: str | None = None,
     selected_exports: Sequence[str] = (),
+    include_device_context: bool = True,
+    include_vendor_exports: bool = False,
     profile: str | AcquisitionProfile,
 ) -> AcquisitionResult:
     try:
@@ -105,7 +112,12 @@ def acquire_device(
     if device.platform == DevicePlatform.ANDROID:
         adapter = importlib.import_module(".adapters.android", __package__)
         return adapter.acquire_exports(
-            device, destination, selected_exports, audit
+            device,
+            destination,
+            selected_exports,
+            audit,
+            include_device_context=include_device_context,
+            include_vendor_exports=include_vendor_exports,
         )
     return AcquisitionResult(
         DeviceStatus.UNSUPPORTED,

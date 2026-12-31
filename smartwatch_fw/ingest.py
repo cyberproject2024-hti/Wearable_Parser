@@ -5,6 +5,7 @@ Unknown schemas are recorded as findings/notes rather than guessed.
 Each public adapter exposes ingest(path, case) -> schema.Result.
 """
 from __future__ import annotations
+from collections import deque
 import hashlib, json, re, sqlite3, struct
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -18,6 +19,23 @@ XLSX_MAX_ROWS = 1_000_000
 XLSX_MAX_SHEETS = 100
 TSHARK_MAX_EXTRACTED_PAYLOADS = 100
 TSHARK_MAX_EXTRACTED_BYTES = 16 << 20
+HW_BLE_LOG_MAX_EVENTS = 500_000
+
+_HW_BLE_PREVIOUS_STATE = re.compile(
+    r"\bprevious[\s_-]+state\b[^\d]{0,16}(10|11|12)\b",
+    re.IGNORECASE,
+)
+_HW_BLE_BOND_STATE = re.compile(
+    r"\bbond[\s_-]+state\b[^\d]{0,16}(10|11|12)\b",
+    re.IGNORECASE,
+)
+_HW_BLE_TIMESTAMP = re.compile(
+    r"(?<!\d)(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}"
+    r"(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?"
+    r"|\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:[.,]\d+)?)",
+    re.IGNORECASE,
+)
+_ANDROID_BOND_STATES = {10: "none", 11: "bonding", 12: "bonded"}
 
 
 def capture_analyzer(path, should_cancel=None):
@@ -228,6 +246,110 @@ class companion:
             if not r.samples: r.notes.append("SQLite database opened read-only; no table exposed a recognised timestamp and health-metric column mapping.")
         except sqlite3.Error as e: r.notes.append(f"SQLite database could not be read: {e}")
         return r
+
+
+class hw_ble_log:
+    @staticmethod
+    def ingest(path, case, should_cancel=None):
+        p = Path(path)
+        result = Result()
+        pending_previous_states = deque()
+        unmatched_bond_states = 0
+        local_timestamps = False
+        event_count = 0
+        truncated = False
+
+        with p.open("r", encoding="utf-8", errors="replace") as source:
+            for line_number, line in enumerate(source, start=1):
+                if (
+                    line_number == 1 or line_number % 1000 == 0
+                ) and should_cancel and should_cancel():
+                    raise tools.AnalysisCancelled("Analysis cancelled by caller")
+
+                previous_match = _HW_BLE_PREVIOUS_STATE.search(line)
+                timestamp_match = _HW_BLE_TIMESTAMP.search(line)
+                timestamp = timestamp_match.group(1) if timestamp_match else None
+                if timestamp_match and not re.search(
+                    r"(?:Z|[+-]\d{2}:?\d{2})$",
+                    timestamp,
+                    re.IGNORECASE,
+                ):
+                    local_timestamps = True
+                if previous_match:
+                    pending_previous_states.append(
+                        (int(previous_match.group(1)), line_number, timestamp)
+                    )
+
+                bond_match = _HW_BLE_BOND_STATE.search(line)
+                if not bond_match:
+                    continue
+                if (
+                    not pending_previous_states
+                    or pending_previous_states[0][1] >= line_number
+                ):
+                    unmatched_bond_states += 1
+                    continue
+
+                previous_state, previous_line, previous_timestamp = (
+                    pending_previous_states.popleft()
+                )
+                new_state = int(bond_match.group(1))
+                event_timestamp = timestamp or previous_timestamp
+                timestamp_timezone = (
+                    "explicit in timestamp"
+                    if event_timestamp
+                    and re.search(
+                        r"(?:Z|[+-]\d{2}:?\d{2})$",
+                        event_timestamp,
+                        re.IGNORECASE,
+                    )
+                    else "device-local; timezone/offset not recorded"
+                    if event_timestamp
+                    else "not recorded"
+                )
+                result.f(
+                    "bluetooth_bond_state_change",
+                    event_timestamp or "Not recorded",
+                    (
+                        "event_type=bond_state_change; "
+                        f"previous_state={previous_state} "
+                        f"({_ANDROID_BOND_STATES[previous_state]}); "
+                        f"new_state={new_state} ({_ANDROID_BOND_STATES[new_state]}); "
+                        f"timezone={timestamp_timezone}; "
+                        f"source_lines={previous_line},{line_number}"
+                    ),
+                    surface="companion",
+                    artifact=p.name,
+                    vendor="android-hwblelog",
+                    conf=.9,
+                )
+                event_count += 1
+                if event_count >= HW_BLE_LOG_MAX_EVENTS:
+                    truncated = True
+                    break
+
+        if pending_previous_states:
+            result.notes.append(
+                f"{len(pending_previous_states)} previous-state line(s) had no following bond-state line."
+            )
+        if unmatched_bond_states:
+            result.notes.append(
+                f"{unmatched_bond_states} bond-state line(s) had no preceding previous-state line."
+            )
+        if local_timestamps:
+            result.notes.append(
+                "HwBleLog timestamps were preserved verbatim; timestamps without an explicit offset "
+                "are treated as device-local and no timezone was inferred."
+            )
+        if truncated:
+            result.truncation_notes.append(
+                f"HwBleLog reached the {HW_BLE_LOG_MAX_EVENTS:,}-event analysis limit; later lines, if any, were not analysed."
+            )
+        if not event_count:
+            result.notes.append(
+                "No complete Android bond-state transition pairs were decoded."
+            )
+        return result
 
 
 class storage:

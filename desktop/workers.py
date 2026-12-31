@@ -61,6 +61,8 @@ class LiveAcquisitionWorker(QThread):
         *,
         password: str | None = None,
         selected_exports: Sequence[str] = (),
+        include_device_context: bool = True,
+        include_vendor_exports: bool = False,
         profile: str,
         parent=None,
     ):
@@ -70,6 +72,8 @@ class LiveAcquisitionWorker(QThread):
         self.audit = audit
         self.password = password
         self.selected_exports = tuple(selected_exports)
+        self.include_device_context = include_device_context
+        self.include_vendor_exports = include_vendor_exports
         self.profile = profile
         self.result: AcquisitionResult | None = None
         self.error: Exception | None = None
@@ -84,6 +88,8 @@ class LiveAcquisitionWorker(QThread):
                 self.audit,
                 password=self.password,
                 selected_exports=self.selected_exports,
+                include_device_context=self.include_device_context,
+                include_vendor_exports=self.include_vendor_exports,
                 profile=self.profile,
             )
         except Exception as error:

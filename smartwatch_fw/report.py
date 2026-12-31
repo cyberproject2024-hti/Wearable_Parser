@@ -153,6 +153,421 @@ def _figure(insights: dict, name: str, alt: str) -> str:
     )
 
 
+def _date_range(values: Any) -> str:
+    if values is None or len(values) == 0:
+        return "Not recorded"
+    timestamps = pd.to_datetime(pd.Series(values), errors="coerce", utc=True).dropna()
+    if timestamps.empty:
+        return "Not recorded"
+    first = timestamps.min().strftime("%Y-%m-%d")
+    last = timestamps.max().strftime("%Y-%m-%d")
+    return first if first == last else f"{first} to {last}"
+
+
+def _live_coverage_rows(live_acquisitions, samples, findings, outcome):
+    samples = _frame(samples)
+    findings = _frame(findings)
+    determinations = (outcome or {}).get("determinations", []) or []
+    sample_specs = {
+        "Heart rate": lambda metric: metric in {"heart_rate", "heart rate"},
+        "SpO2": lambda metric: metric == "spo2" or metric.startswith("spo2_"),
+        "Sleep": lambda metric: "sleep" in metric,
+        "Steps": lambda metric: "step" in metric,
+        "Workouts": lambda metric: "workout" in metric or "exercise" in metric,
+        "Stress": lambda metric: "stress" in metric,
+    }
+    parsed = {}
+    if {"metric", "artifact"}.issubset(samples.columns):
+        for category, matches in sample_specs.items():
+            subset = samples.loc[
+                samples["metric"].astype(str).str.lower().map(matches)
+            ]
+            if len(subset):
+                parsed[category] = {
+                    "count": len(subset),
+                    "dates": _date_range(subset["ts"]) if "ts" in subset else "Not recorded",
+                    "sources": sorted(set(subset["artifact"].astype(str))),
+                }
+    if {"category", "artifact"}.issubset(findings.columns):
+        ble = findings.loc[
+            findings["category"].astype(str) == "bluetooth_bond_state_change"
+        ]
+        if len(ble):
+            parsed["BLE/pairing events"] = {
+                "count": len(ble),
+                "dates": _date_range(ble["key"]) if "key" in ble else "Not recorded",
+                "sources": sorted(set(ble["artifact"].astype(str))),
+            }
+
+    all_files = [
+        (acquisition, item)
+        for acquisition in live_acquisitions
+        for item in acquisition.get("files", [])
+        if isinstance(item, dict)
+    ]
+    names_by_category = {
+        category: tuple(token for token in tokens if token)
+        for category, tokens in {
+            "Heart rate": ("heart_rate", "heartrate", "pulse"),
+            "SpO2": ("spo2", "oxygen"),
+            "Sleep": ("sleep",),
+            "Steps": ("steps", "step_count", "stepcount"),
+            "Workouts": ("workout", "exercise"),
+            "Stress": ("stress",),
+            "BLE/pairing events": ("hwblelog", "bluetooth", "bond_state"),
+        }.items()
+    }
+    unsupported_statuses = {
+        "UNSUPPORTED",
+        "PROPRIETARY_UNDECODED",
+        "APPLICATION_PAYLOAD_ENCRYPTED",
+        "ENCRYPTED_OR_LOCKED",
+    }
+    determinations_by_name = {
+        str(item.get("artifact", "")).lower(): item
+        for item in determinations
+        if isinstance(item, dict)
+    }
+    rows = []
+    categories = (
+        "Heart rate",
+        "SpO2",
+        "Sleep",
+        "Steps",
+        "Workouts",
+        "Stress",
+        "BLE/pairing events",
+        "App presence",
+        "Device info",
+        "Other human-related data",
+    )
+    for category in categories:
+        value = parsed.get(category)
+        category_files = []
+        if category in names_by_category:
+            tokens = names_by_category[category]
+            category_files = [
+                (acquisition, item)
+                for acquisition, item in all_files
+                if any(
+                    token in " ".join(
+                        str(item.get(key, "")) for key in ("path", "source_path")
+                    ).lower()
+                    for token in tokens
+                )
+            ]
+        if category == "App presence":
+            app_records = [
+                app
+                for acquisition in live_acquisitions
+                for app in acquisition.get("app_presence", [])
+                if isinstance(app, dict)
+            ]
+            if app_records:
+                value = {
+                    "count": len(app_records),
+                    "dates": "Not recorded",
+                    "sources": ["Acquisition preflight"],
+                }
+        elif category == "Device info":
+            device_fields = [
+                field
+                for acquisition in live_acquisitions
+                for field in acquisition.get("device", {}).values()
+                if field not in (None, "")
+            ]
+            if device_fields:
+                value = {
+                    "count": len(device_fields),
+                    "dates": "Not recorded",
+                    "sources": ["Acquisition preflight"],
+                }
+        elif category == "Other human-related data":
+            other_unparsed = []
+            for determination in determinations:
+                if not isinstance(determination, dict):
+                    continue
+                if determination.get("status") not in unsupported_statuses:
+                    continue
+                artifact = str(determination.get("artifact", ""))
+                if artifact and not any(
+                    any(token in artifact.lower() for token in tokens)
+                    for tokens in names_by_category.values()
+                ):
+                    other_unparsed.append(artifact)
+            if other_unparsed:
+                category_files = [
+                    (None, {"path": name}) for name in sorted(set(other_unparsed))
+                ]
+
+        if value:
+            status = "PARSED"
+            count = value["count"]
+            date_range = value["dates"]
+            sources = ", ".join(value["sources"])
+            reason = ""
+        else:
+            determination_statuses = {
+                str(
+                    determinations_by_name.get(
+                        Path(str(item.get("path", ""))).name.lower(), {}
+                    ).get("status", "")
+                )
+                for _, item in category_files
+            }
+            if any(status in unsupported_statuses for status in determination_statuses):
+                status = "PRESENT_UNPARSED"
+                reason = "File present; no supported decoder produced records."
+            elif category_files:
+                status = "PRESENT_UNPARSED"
+                reason = "Related file present; no records for this category were parsed."
+            else:
+                access_records = [
+                    result
+                    for acquisition in live_acquisitions
+                    for result in acquisition.get("access_results", [])
+                    if isinstance(result, dict)
+                ]
+                failures = {
+                    str(key): str(value)
+                    for acquisition in live_acquisitions
+                    for key, value in acquisition.get("command_failures", {}).items()
+                }
+                failed_locations = [
+                    location
+                    for acquisition in live_acquisitions
+                    for location in acquisition.get("searched_locations", [])
+                    if str(location.get("status", "")).lower().startswith("failed")
+                ]
+                inaccessible = [
+                    result
+                    for result in access_records
+                    if "not accessible" in str(result.get("status", "")).lower()
+                    or str(result.get("status", "")).lower() == "unavailable"
+                ] + [
+                    location
+                    for acquisition in live_acquisitions
+                    for location in acquisition.get("searched_locations", [])
+                    if str(location.get("status", "")).lower() == "unavailable"
+                ]
+                disconnected = [
+                    acquisition
+                    for acquisition in live_acquisitions
+                    if str(acquisition.get("acquisition_status", "")).upper()
+                    in {"DISCONNECTED", "ERROR", "FAILED"}
+                ]
+                searched_locations = [
+                    item
+                    for acquisition in live_acquisitions
+                    for item in acquisition.get("searched_locations", [])
+                ]
+                searched = [
+                    f"{item.get('location', 'Location')} "
+                    f"({item.get('status', 'status not recorded')})"
+                    for item in searched_locations
+                ]
+                if disconnected or failed_locations:
+                    status = "ERROR"
+                    reason = "; ".join(
+                        str(item.get("acquisition_message") or "Acquisition failed")
+                        for item in disconnected
+                    ) or "; ".join(
+                        f"{item.get('command') or item.get('location', 'Location')}: "
+                        f"{item.get('status')}; {item.get('reason') or 'No error detail recorded'}"
+                        for item in failed_locations
+                    )
+                elif inaccessible:
+                    status = "NOT_ACCESSIBLE"
+                    reason = "; ".join(
+                        f"{item.get('location', 'Location')}: "
+                        f"{item.get('reason') or item.get('status')}"
+                        for item in inaccessible
+                    )
+                else:
+                    if (
+                        category == "App presence"
+                        and not any(
+                            acquisition.get("app_presence_selected")
+                            for acquisition in live_acquisitions
+                        )
+                    ):
+                        status = "NOT_SELECTED"
+                        reason = "Device-context collection was not selected."
+                    elif failures:
+                        status = "ERROR"
+                        reason = "; ".join(
+                            f"{command}: {message}"
+                            for command, message in sorted(failures.items())
+                        )
+                    elif (
+                        not searched
+                        and category not in {"Device info", "App presence"}
+                        and not any(
+                            acquisition.get("selected_options", {}).get(
+                                "include_vendor_exports"
+                            )
+                            for acquisition in live_acquisitions
+                        )
+                    ):
+                        status = "NOT_SELECTED"
+                        reason = "Vendor export locations were not selected for search."
+                    elif searched:
+                        status = "NOT_FOUND"
+                        reason = "Searched: " + "; ".join(sorted(set(searched)))
+                    else:
+                        status = "NOT_FOUND"
+                        reason = "No matching records were reported by the acquisition."
+            count = "Not recorded"
+            date_range = "Not recorded"
+            sources = ", ".join(
+                str(item.get("path", "Not recorded"))
+                for _, item in category_files
+            ) or "Not recorded"
+        rows.append(
+            {
+                "Category": category,
+                "Status": status,
+                "Record count": count,
+                "Date range": date_range,
+                "Source files": sources,
+                "Search/access details": reason or "Not recorded",
+            }
+        )
+    return rows
+
+
+def _live_device_rows(live_acquisitions):
+    rows = []
+    device_labels = {
+        "device_id": "Device ID",
+        "manufacturer": "Manufacturer",
+        "model": "Model",
+        "os_version": "Operating system",
+        "android_sdk": "Android SDK",
+        "trusted": "ADB trusted",
+        "locked": "Device locked",
+        "rooted": "Rooted",
+        "jailbroken": "Jailbroken",
+        "backup_encrypted": "Backup encrypted",
+        "wearable_os_version": "Wearable OS version",
+    }
+    for acquisition in live_acquisitions:
+        rows.append(
+            {
+                "Acquisition ID": acquisition.get("acquisition_id", "Not recorded"),
+                "Device detail": "Acquisition method",
+                "Value": acquisition.get("acquisition_method", "Not recorded"),
+            }
+        )
+        device = acquisition.get("device", {})
+        for key, label in device_labels.items():
+            if key in {"android_sdk"} and acquisition.get("acquisition_method") != "live_adb":
+                continue
+            if key in {"rooted"} and acquisition.get("acquisition_method") != "live_adb":
+                continue
+            if key in {"jailbroken", "backup_encrypted"} and acquisition.get(
+                "acquisition_method"
+            ) != "live_ios_backup":
+                continue
+            value = device.get(key, "Not recorded")
+            rows.append(
+                {
+                    "Acquisition ID": acquisition.get("acquisition_id", "Not recorded"),
+                    "Device detail": label,
+                    "Value": value if value not in (None, "") else "NOT_SELECTED",
+                }
+            )
+
+        options = acquisition.get("selected_options", {})
+        if acquisition.get("acquisition_method") == "live_adb":
+            rows.extend(
+                [
+                    {
+                        "Acquisition ID": acquisition.get("acquisition_id", "Not recorded"),
+                        "Device detail": "Selected ADB exports",
+                        "Value": (
+                            ", ".join(map(str, options.get("selected_exports", [])))
+                            if options.get("selected_exports")
+                            else "NOT_SELECTED"
+                        ),
+                    },
+                    {
+                        "Acquisition ID": acquisition.get("acquisition_id", "Not recorded"),
+                        "Device detail": "Companion-app presence",
+                        "Value": (
+                            ", ".join(
+                                f"{app.get('package') or app.get('name') or 'Not recorded'} "
+                                f"(version: {app.get('version', 'Not recorded')}; "
+                                f"debuggable: {app.get('debuggable', 'Not recorded')})"
+                                for app in acquisition.get("app_presence", [])
+                                if isinstance(app, dict)
+                            )
+                            if acquisition.get("app_presence")
+                            else "Not found"
+                            if acquisition.get("app_presence_selected")
+                            else "NOT_SELECTED"
+                        ),
+                    },
+                    {
+                        "Acquisition ID": acquisition.get("acquisition_id", "Not recorded"),
+                        "Device detail": "Device context",
+                        "Value": (
+                            "SELECTED"
+                            if options.get("include_device_context")
+                            else "NOT_SELECTED"
+                        ),
+                    },
+                    {
+                        "Acquisition ID": acquisition.get("acquisition_id", "Not recorded"),
+                        "Device detail": "Vendor export locations",
+                        "Value": (
+                            "SELECTED"
+                            if options.get("include_vendor_exports")
+                            else "NOT_SELECTED"
+                        ),
+                    },
+                    {
+                        "Acquisition ID": acquisition.get("acquisition_id", "Not recorded"),
+                        "Device detail": "Full device properties",
+                        "Value": (
+                            "COLLECTED"
+                            if any(
+                                "Device_Properties.txt" in str(item.get("path", ""))
+                                for item in acquisition.get("files", [])
+                            )
+                            else "NOT_SELECTED"
+                        ),
+                    },
+                    {
+                        "Acquisition ID": acquisition.get("acquisition_id", "Not recorded"),
+                        "Device detail": "Third-party application list",
+                        "Value": (
+                            "COLLECTED"
+                            if any(
+                                "Third_Party_Applications.txt"
+                                in str(item.get("path", ""))
+                                for item in acquisition.get("files", [])
+                            )
+                            else "NOT_SELECTED"
+                        ),
+                    },
+                ]
+            )
+        else:
+            rows.append(
+                {
+                    "Acquisition ID": acquisition.get("acquisition_id", "Not recorded"),
+                    "Device detail": "Health domains",
+                    "Value": (
+                        "SELECTED"
+                        if options.get("health_domains_only")
+                        else "NOT_SELECTED"
+                    ),
+                }
+            )
+    return rows
+
+
 def build_report_model(case, S, F, prof, outcome, tz, meta, R=None) -> list[dict[str, Any]]:
     """Create the evidence-driven sections shared by HTML, PDF, and dashboard."""
     meta = meta or {}
@@ -290,13 +705,172 @@ def build_report_model(case, S, F, prof, outcome, tz, meta, R=None) -> list[dict
             "use only recovered records in this range. Untimestamped source-level "
             "metadata is retained as evidence context and is not attributed to this window."
         )
-    sections: list[dict[str, Any]] = [{
+    custody = meta.get("custody_summary", {}) or {}
+    custody_snapshot = custody.get("report_snapshot", {}) or {}
+    custody_result = custody_snapshot.get("custody_chain_result")
+    if custody_result not in {"MATCH", "MISMATCH"}:
+        custody_result = "NOT_CHECKED"
+    custody_rows = custody_snapshot.get("summary_rows") or [
+        {
+            "Case ID": "Not recorded",
+            "Evidence ID": "Not recorded",
+            "Examiner": "Not recorded",
+            "Acquisition method": "Not recorded",
+            "Acquisition time": "Not recorded",
+            "Timezone": "Not recorded",
+            "Source device": "Not recorded",
+            "File count": "Not recorded",
+            "Package inventory SHA-256 at intake": "Not recorded",
+            "Package inventory SHA-256 before analysis": "Not recorded",
+            "Package inventory SHA-256 at report generation": "Not recorded",
+            "Result": "NOT_CHECKED",
+            "Custody log entries": "Not recorded",
+        }
+    ]
+    custody_file_rows = custody_snapshot.get("file_rows") or [
+        {
+            "Evidence ID": "Not recorded",
+            "Source file": "Not recorded",
+            "Acquisition method": "Not recorded",
+            "SHA-256 at intake": "Not recorded",
+            "SHA-256 before analysis": "Not recorded",
+            "SHA-256 at report generation": "Not recorded",
+            "Result": "NOT_CHECKED",
+        }
+    ]
+    sections: list[dict[str, Any]] = [
+        {
+            "title": "Chain of custody",
+            "subtitle": (
+                f"Custody-chain integrity at report generation: {custody_result}. "
+                "Hash checkpoints are read from stored acquisition and custody records."
+            ),
+            "paragraphs": [],
+            "tables": [
+                ("Evidence package and custody checkpoints", pd.DataFrame(custody_rows)),
+                ("Evidence file hash checkpoints", pd.DataFrame(custody_file_rows)),
+            ],
+            "figures": [],
+        }
+    ]
+    live_acquisitions = meta.get("live_acquisitions", []) or custody_snapshot.get(
+        "live_acquisitions", []
+    )
+    if live_acquisitions:
+        coverage_rows = _live_coverage_rows(
+            live_acquisitions, samples, F, outcome
+        )
+        parsed_human_categories = {
+            row["Category"]
+            for row in coverage_rows
+            if row["Status"] == "PARSED"
+            and row["Category"]
+            in {"Heart rate", "SpO2", "Sleep", "Steps", "Workouts", "Stress"}
+        }
+        coverage_paragraphs = []
+        if not parsed_human_categories:
+            searched = sorted(
+                {
+                    str(location.get("location", "Not recorded"))
+                    for acquisition in live_acquisitions
+                    for location in acquisition.get("searched_locations", [])
+                    if isinstance(location, dict)
+                }
+            )
+            coverage_paragraphs.append(
+                "No human-related health, activity, workout, or stress records were obtained."
+            )
+            coverage_paragraphs.append(
+                "Locations searched: "
+                + ("; ".join(searched) if searched else "Not recorded.")
+            )
+        sections.append(
+            {
+                "title": "Device summary",
+                "subtitle": (
+                    "Only recorded live-acquisition device details and selected "
+                    "collection options are shown; unselected options are labelled."
+                ),
+                "paragraphs": [],
+                "tables": [
+                    ("Device and selected acquisition details", pd.DataFrame(
+                        _live_device_rows(live_acquisitions)
+                    ))
+                ],
+                "figures": [],
+            }
+        )
+        sections.append(
+            {
+                "title": "Human-related data coverage",
+                "subtitle": (
+                    "Each category has one acquisition-coverage status. Parsed BLE "
+                    "pairing events are metadata, not health measurements."
+                ),
+                "paragraphs": coverage_paragraphs,
+                "tables": [("Coverage matrix", pd.DataFrame(coverage_rows))],
+                "figures": [],
+            }
+        )
+        if (
+            "BLE/pairing events" in {
+                row["Category"]
+                for row in coverage_rows
+                if row["Status"] == "PARSED"
+            }
+            and isinstance(F, pd.DataFrame)
+            and {"category", "artifact", "key", "value"}.issubset(F.columns)
+        ):
+            ble_events = F.loc[
+                F["category"].astype(str) == "bluetooth_bond_state_change",
+                ["key", "value", "artifact"],
+            ].copy()
+            file_hashes = {}
+            for item in custody_file_rows:
+                if not isinstance(item, dict):
+                    continue
+                source = item.get("Source file")
+                if source:
+                    file_hashes[Path(str(source)).name] = item.get(
+                        "SHA-256 at intake", "Not recorded"
+                    )
+            for item in input_evidence:
+                if item.get("name") and item.get("sha256"):
+                    file_hashes.setdefault(
+                        Path(str(item["name"])).name, item["sha256"]
+                    )
+            ble_events["SHA-256"] = ble_events["artifact"].map(
+                lambda name: file_hashes.get(
+                    Path(str(name)).name, "Not recorded"
+                )
+            )
+            ble_events = ble_events.rename(
+                columns={
+                    "key": "Timestamp",
+                    "value": "Event and source lines",
+                    "artifact": "Source file",
+                }
+            )
+            sections.append(
+                {
+                    "title": "Parsed BLE/pairing events",
+                    "subtitle": (
+                        "Bond-state transitions are acquisition metadata, not "
+                        "health measurements. Original timestamps and source-line "
+                        "references are retained."
+                    ),
+                    "paragraphs": [],
+                    "tables": [("Decoded events", ble_events)],
+                    "figures": [],
+                }
+            )
+    sections.append({
         "title": "Evidence overview",
         "subtitle": f"Report timezone: {tz}. Categories and timestamps below come from successfully normalized records.",
         "paragraphs": overview_paragraphs,
         "tables": overview_tables,
         "figures": [],
-    }]
+    })
     sleep_samples = samples.loc[samples["metric"] == "sleep_duration"].copy() if len(samples) else pd.DataFrame()
     if len(sleep_samples):
         if len(sleep_samples) < 7:

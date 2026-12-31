@@ -135,6 +135,85 @@ def test_daily_step_csv_survives_sanity_filter_and_reaches_dashboard(tmp_path):
     assert ("Avg recorded daily steps", "9,350") in dashboard["kpis"]
 
 
+def test_tab_separated_health_export_is_classified_by_content(tmp_path):
+    from smartwatch_fw import engines
+
+    path = tmp_path / "health-export.txt"
+    path.write_text(
+        "timestamp\theart_rate\tsteps\n"
+        "2024-01-01T08:00:00Z\t72\t10\n",
+        encoding="utf-8",
+    )
+
+    assert engines.sniff(path)["kind"] == "tsv"
+    outcome, samples, _, _ = _analyze(path, tmp_path)
+
+    assert outcome["determinations"][0]["kind"] == "tsv"
+    assert outcome["determinations"][0]["status"] == "DATA_EXTRACTED"
+    assert samples.metric.tolist() == ["heart_rate", "steps"]
+    assert samples.value.tolist() == [72.0, 10.0]
+    assert set(samples.vendor) == {"tsv"}
+
+
+def test_zip_member_with_tabular_health_data_uses_tsv_parser(tmp_path):
+    import zipfile
+
+    path = tmp_path / "health-export.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(
+            "export.tsv",
+            "timestamp\tspo2\n2024-01-01T08:00:00Z\t98\n",
+        )
+
+    outcome, samples, _, _ = _analyze(path, tmp_path)
+
+    assert any(
+        item["kind"] == "tsv" and item["status"] == "DATA_EXTRACTED"
+        for item in outcome["determinations"]
+    )
+    assert samples.metric.tolist() == ["spo2"]
+    assert samples.value.tolist() == [98.0]
+
+
+def test_hw_ble_log_pairs_previous_and_bond_states_without_device_identity(
+    tmp_path,
+):
+    from smartwatch_fw import engines
+
+    path = tmp_path / "renamed-device-log.txt"
+    path.write_text(
+        "2025-02-06 16:22:45.426 D/Ble: previous state: 10 "
+        "device=Watch X address=AA:BB:CC:DD:EE:FF\n"
+        "2025-02-06 16:22:45.430 D/Ble: bond state: 11\n"
+        "2025-02-06 16:22:46.100 D/Ble: previous state: 11\n"
+        "D/Ble: bond state: 12\n",
+        encoding="utf-8",
+    )
+
+    assert engines.sniff(path)["kind"] == "hw_ble_log"
+    outcome, samples, findings, _ = _analyze(path, tmp_path)
+    events = findings[findings.category == "bluetooth_bond_state_change"]
+
+    assert outcome["determinations"][0]["kind"] == "hw_ble_log"
+    assert outcome["determinations"][0]["status"] == "METADATA_EXTRACTED"
+    assert outcome["determinations"][0]["samples"] == 0
+    assert samples.empty
+    assert events.key.tolist() == [
+        "2025-02-06 16:22:45.430",
+        "2025-02-06 16:22:46.100",
+    ]
+    assert all("event_type=bond_state_change" in value for value in events.value)
+    assert "previous_state=10 (none)" in events.value.iloc[0]
+    assert "new_state=11 (bonding)" in events.value.iloc[0]
+    assert "previous_state=11 (bonding)" in events.value.iloc[1]
+    assert "new_state=12 (bonded)" in events.value.iloc[1]
+    assert "source_lines=1,2" in events.value.iloc[0]
+    assert "source_lines=3,4" in events.value.iloc[1]
+    assert all("device-local; timezone/offset not recorded" in value for value in events.value)
+    assert "AA:BB:CC:DD:EE:FF" not in " ".join(events.value)
+    assert "Watch X" not in " ".join(events.value)
+
+
 def test_tcx_nested_heart_rate_is_normalized(tmp_path):
     path = tmp_path / "activity.tcx"
     path.write_text(

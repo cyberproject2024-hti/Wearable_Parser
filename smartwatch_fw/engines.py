@@ -75,12 +75,22 @@ def sniff(p, should_cancel=None):
         txt = h.decode("utf-8", "ignore"); ok = sum(c.isprintable() or c in "\r\n\t" for c in txt) / max(len(txt), 1) > .97 and b"\0" not in h
         if ok:
             s = txt.lstrip()
+            first_line = next((line for line in txt.splitlines() if line.strip()), "")
             if "HealthData" in txt[:5000]: d["kind"] = "apple_xml"
             elif "<gpx" in txt[:2000]: d["kind"] = "gpx"
             elif "TrainingCenterDatabase" in txt[:2000]: d["kind"] = "tcx"
             elif s[:1] in "[{" and '"entries"' in txt and '"log"' in txt: d["kind"] = "har"
             elif s[:1] in "[{": d["kind"] = "json"
-            elif txt.split("\n", 1)[0].count(",") >= 1: d["kind"] = "csv"
+            elif (
+                re.search(r"\bprevious\s+state\b", txt, re.I)
+                and re.search(r"\bbond\s+state\b", txt, re.I)
+            ): d["kind"] = "hw_ble_log"
+            elif (
+                first_line
+                and first_line.count("\t") > 0
+                and first_line.count("\t") >= first_line.count(",")
+            ): d["kind"] = "tsv"
+            elif first_line.count(",") >= 1: d["kind"] = "csv"
             else: d["kind"] = "text"
         elif any(h.startswith(s) for s in BIN_SIG): d["kind"] = "binary"
         elif ent["hi"] >= .9 and ent["mean"] > 7.5 and len(zlib.compress(h)) / max(len(h), 1) > .95:   # incompressible => compressed/encrypted-like

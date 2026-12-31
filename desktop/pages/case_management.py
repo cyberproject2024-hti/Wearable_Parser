@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 import os
 import uuid
@@ -630,7 +631,11 @@ class CaseManagementPage(QWidget):
                         suffix += 1
                 if src.resolve() != dest.resolve():
                     atomic_copy_file(src, dest)
-                case.add_evidence(dest, surface=values["interface"])
+                case.add_evidence(
+                    dest,
+                    surface=values["interface"],
+                    acquisition_method="manual_upload",
+                )
                 copied.append(dest)
                 self.evidence_progress_bar.setValue(
                     round(index * 100 / len(files))
@@ -694,8 +699,39 @@ class CaseManagementPage(QWidget):
 
         try:
             case = self.case_store.get_case(case_id)
+            manifest = result.details.get("acquisition_manifest")
+            manifest_files = (
+                {
+                    str(item.get("path")): str(
+                        item.get("acquisition_method", "user_export")
+                    )
+                    for item in manifest.get("files", [])
+                    if isinstance(item, dict) and item.get("path")
+                }
+                if isinstance(manifest, dict)
+                else {}
+            )
+            package_root = (
+                case.root / Path(*str(manifest["package_path"]).split("/"))
+                if isinstance(manifest, dict)
+                else None
+            )
             for path in files:
-                case.add_evidence(path, surface="live")
+                if package_root is None:
+                    raise ValueError(
+                        "Live evidence cannot be registered without its provenance manifest."
+                    )
+                relative = path.relative_to(package_root).as_posix()
+                method = manifest_files.get(relative)
+                if method is None:
+                    raise ValueError(
+                        f"Live evidence is missing its acquisition method: {relative}"
+                    )
+                case.add_evidence(
+                    path,
+                    surface="live",
+                    acquisition_method=method,
+                )
             intake_dir = case.root / "intake"
             relative_files = []
             for path in files:
@@ -711,7 +747,11 @@ class CaseManagementPage(QWidget):
                 message=result.message,
                 files=relative_files,
                 files_sha256=result.sha256,
-                details=result.details,
+                details={
+                    key: value
+                    for key, value in result.details.items()
+                    if key != "acquisition_manifest"
+                },
             )
         except (OSError, ValueError) as error:
             QMessageBox.critical(self, "Evidence Registration Failed", str(error))
@@ -725,10 +765,36 @@ class CaseManagementPage(QWidget):
                 f"{result.status.value.upper()}: {result.message}",
             )
             return
+        manifest = result.details.get("acquisition_manifest", {})
+        selected = manifest.get("selected_options", {})
+        summary = "\n".join(
+            value
+            for value in (
+                result.message,
+                f"Profile: {profile}",
+                "Selected exports: "
+                + (
+                    ", ".join(selected.get("selected_exports", []))
+                    if selected.get("selected_exports")
+                    else "none"
+                ),
+                "Device/app context: "
+                + (
+                    "included"
+                    if selected.get("include_device_context", True)
+                    else "not included"
+                ),
+                "Health records: analysis pending"
+                if result.details.get("health_files_extracted") is None
+                else f"Health files extracted: {result.details['health_files_extracted']}",
+                f"Manifest SHA-256: {result.details.get('manifest_sha256', 'unavailable')}",
+            )
+            if value
+        )
         self._offer_live_acquisition_next_step(
             case_id,
             files,
-            result.message,
+            summary,
             result.details.get("download_directory"),
         )
 
@@ -766,6 +832,34 @@ class CaseManagementPage(QWidget):
         if prompt.clickedButton() == home_button:
             self.home_requested.emit()
 
+    def _save_live_acquisition_audit(
+        self, case, audit, audit_start: int, acquisition_id: str
+    ) -> None:
+        entries = audit.snapshot(audit_start)
+        audit_bytes = b"".join(
+            json.dumps(entry, sort_keys=True, default=str).encode("utf-8") + b"\n"
+            for entry in entries
+        )
+        audit_digest = hashlib.sha256(audit_bytes).hexdigest()
+        acquisition_dir = case.root / "acquisitions" / acquisition_id
+        acquisition_dir.mkdir(parents=True, exist_ok=False)
+        audit_path = acquisition_dir / "live_acquisition.jsonl"
+        atomic_write_bytes(audit_path, audit_bytes)
+        for entry in entries:
+            case.log(
+                "LIVE_ACQUISITION_AUDIT_EVENT",
+                acquisition_id=acquisition_id,
+                audit_action=entry.get("action", "unknown"),
+                acquisition_audit=entry,
+            )
+        case.log(
+            "LIVE_ACQUISITION_AUDIT_LINK",
+            acquisition_id=acquisition_id,
+            audit_path=audit_path.relative_to(case.root).as_posix(),
+            audit_log_sha256=audit_digest,
+            audit_entries=len(entries),
+        )
+
     def _save_live_acquisition_files(
         self,
         case,
@@ -773,16 +867,37 @@ class CaseManagementPage(QWidget):
         staging_dir: Path,
         download_parent: Path,
         acquisition_id: str,
+        audit,
+        audit_start: int,
+        result,
         status: QProgressDialog,
     ) -> tuple[list[Path], Path]:
+        from live_acquisition.manifest import (
+            canonical_manifest_bytes,
+            manifest_sha256,
+            package_sha256,
+        )
+
         intake_dir = case.root / "intake"
         case_output_dir = intake_dir / f"LIVE_{acquisition_id}"
         download_dir = (
             download_parent / f"WearableParser_LiveEvidence_{acquisition_id}"
         )
+        manifest = result.details.get("acquisition_manifest")
+        if not isinstance(manifest, dict):
+            raise ValueError("The acquisition did not provide a provenance manifest.")
+        if manifest.get("acquisition_id") != acquisition_id:
+            raise ValueError("The acquisition manifest identifier did not match.")
+        manifest["package_path"] = f"intake/LIVE_{acquisition_id}"
+        manifest_files = {
+            str(item.get("path")): item
+            for item in manifest.get("files", [])
+            if isinstance(item, dict) and item.get("path")
+        }
         case_output_dir.mkdir(parents=True, exist_ok=False)
         copied = []
         exported = []
+        custody_started = False
         try:
             download_dir.mkdir(parents=True, exist_ok=False)
             for index, source in enumerate(sources, start=1):
@@ -808,19 +923,93 @@ class CaseManagementPage(QWidget):
                 download_target.parent.mkdir(parents=True, exist_ok=True)
                 atomic_copy_file(source, case_target)
                 atomic_copy_file(source, download_target)
+                expected = manifest_files.get(relative)
+                if expected is None:
+                    raise ValueError(
+                        f"Acquired file is missing from the manifest: {relative}"
+                    )
+                actual_hash, actual_size = sha256_file(case_target)
+                if (
+                    actual_hash != expected.get("sha256_host")
+                    or actual_size != expected.get("bytes")
+                ):
+                    raise ValueError(
+                        f"Acquired file did not match its manifest: {relative}"
+                    )
+                expected["sha256_intake"] = actual_hash
                 copied.append(case_target)
                 exported.append(download_target)
 
+            if set(manifest_files) != {
+                path.relative_to(case_output_dir).as_posix() for path in copied
+            }:
+                raise ValueError(
+                    "The acquired file set did not match the provenance manifest."
+                )
+            manifest["package_sha256"] = package_sha256(
+                manifest.get("files", [])
+            )
+            manifest_bytes = canonical_manifest_bytes(manifest)
+            manifest_digest = manifest_sha256(manifest)
+            acquisition_dir = case.root / "acquisitions" / acquisition_id
+            acquisition_dir.mkdir(parents=True, exist_ok=False)
+            manifest_path = acquisition_dir / "manifest.json"
+            atomic_write_bytes(manifest_path, manifest_bytes)
+
+            audit_entries = audit.snapshot(audit_start)
+            audit_bytes = b"".join(
+                json.dumps(entry, sort_keys=True, default=str).encode("utf-8")
+                + b"\n"
+                for entry in audit_entries
+            )
+            audit_digest = hashlib.sha256(audit_bytes).hexdigest()
+            audit_path = acquisition_dir / "live_acquisition.jsonl"
+            atomic_write_bytes(audit_path, audit_bytes)
+            custody_started = True
+            for entry in audit_entries:
+                case.log(
+                    "LIVE_ACQUISITION_AUDIT_EVENT",
+                    acquisition_id=acquisition_id,
+                    audit_action=entry.get("action", "unknown"),
+                    acquisition_audit=entry,
+                )
+            case.log(
+                "LIVE_ACQUISITION_AUDIT_LINK",
+                acquisition_id=acquisition_id,
+                audit_path=audit_path.relative_to(case.root).as_posix(),
+                audit_log_sha256=audit_digest,
+                audit_entries=len(audit_entries),
+                manifest_path=manifest_path.relative_to(case.root).as_posix(),
+                manifest_sha256=manifest_digest,
+                package_path=manifest["package_path"],
+            )
+            case.log(
+                "LIVE_ACQUISITION_MANIFEST",
+                acquisition_id=acquisition_id,
+                manifest_path=manifest_path.relative_to(case.root).as_posix(),
+                manifest_sha256=manifest_digest,
+                package_path=manifest["package_path"],
+                acquisition_method=manifest.get("acquisition_method"),
+                file_count=len(manifest_files),
+            )
             case.log(
                 "LIVE_EVIDENCE_EXPORTED",
                 destination=str(download_dir.resolve()),
                 files=[path.relative_to(download_dir).as_posix() for path in exported],
             )
+            result.details["manifest_sha256"] = manifest_digest
+            result.details["manifest_path"] = str(
+                manifest_path.relative_to(case.root).as_posix()
+            )
+            result.details["audit_log_sha256"] = audit_digest
         except Exception as error:
             import shutil
 
             cleanup_errors = []
-            for output_dir in (case_output_dir, download_dir):
+            cleanup_targets = [case_output_dir, download_dir]
+            if not custody_started:
+                cleanup_targets.append(case.root / "acquisitions" / acquisition_id)
+            for output_dir in cleanup_targets:
                 if output_dir.exists():
                     try:
                         shutil.rmtree(output_dir)
@@ -900,6 +1089,7 @@ class CaseManagementPage(QWidget):
         )
         platform = "Android" if platform_id == "android" else "iPhone"
         audit = AcquisitionAuditLog(case.root / "live_acquisition.jsonl")
+        audit_start = audit.entry_count
         status = QProgressDialog(
             "Waiting for device connection...", "Cancel", 0, 0, self
         )
@@ -951,9 +1141,26 @@ class CaseManagementPage(QWidget):
         assessment = assess_device(device)
         export_names: list[str] = []
         export_entries: list[dict] = []
+        include_vendor_exports = False
         if platform_id == "android":
+            include_vendor_exports = (
+                QMessageBox.question(
+                    self,
+                    "Inspect user-visible exports?",
+                    "May the tool recursively list files in the device's Download "
+                    "and Documents folders? No files are copied unless you select "
+                    "them in the next step.",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                == QMessageBox.StandardButton.Yes
+            )
             try:
-                exports = list_exports(device, audit)
+                exports = list_exports(
+                    device,
+                    audit,
+                    include_vendor_exports=include_vendor_exports,
+                )
             except (ImportError, OSError, RuntimeError, ValueError) as error:
                 QMessageBox.warning(self, "Device Inspection Failed", str(error))
                 return [], None
@@ -994,13 +1201,15 @@ class CaseManagementPage(QWidget):
                 QLabel("Select one or more items. Sensitive items are unticked.")
             )
             checkboxes = []
-            context_checkbox = QCheckBox("Device/app context only")
+            context_checkbox = QCheckBox(
+                "Include read-only device and companion-app context"
+            )
             context_checkbox.setChecked(True)
             chooser_layout.addWidget(context_checkbox)
             checkboxes.append(("Device/app context only", context_checkbox))
             for entry in export_entries:
                 name = str(entry["name"])
-                checkbox = QCheckBox(name)
+                checkbox = QCheckBox(str(entry.get("display_name", name)))
                 if entry.get("sensitive"):
                     checkbox.setChecked(False)
                 else:
@@ -1021,6 +1230,32 @@ class CaseManagementPage(QWidget):
                 for name, checkbox in checkboxes
                 if name != "Device/app context only" and checkbox.isChecked()
             ]
+            include_device_context = context_checkbox.isChecked()
+            if "ADB/Bugreport.zip" in selected_exports:
+                warning = QMessageBox.warning(
+                    self,
+                    "Sensitive bug report",
+                    "An Android bug report may contain personal information, "
+                    "including app and device activity. Continue with this "
+                    "opt-in collection?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if warning != QMessageBox.StandardButton.Yes:
+                    return [], None
+            if "ADB/Bluetooth_Snoop.log" in selected_exports:
+                warning = QMessageBox.warning(
+                    self,
+                    "Sensitive Bluetooth capture",
+                    "A Bluetooth HCI snoop log may contain communications "
+                    "metadata. Continue with this opt-in collection?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if warning != QMessageBox.StandardButton.Yes:
+                    return [], None
+        else:
+            include_device_context = True
 
         proceed = QMessageBox.question(
             self,
@@ -1098,6 +1333,8 @@ class CaseManagementPage(QWidget):
                     audit,
                     password=password,
                     selected_exports=selected_exports,
+                    include_device_context=include_device_context,
+                    include_vendor_exports=include_vendor_exports,
                     profile=profile,
                     parent=self,
                 )
@@ -1115,14 +1352,19 @@ class CaseManagementPage(QWidget):
                 )
                 status.show()
                 QApplication.processEvents()
-                acquisition_id = uuid.uuid4().hex[:12]
-                if result.files:
+                acquisition_id = str(
+                    result.details.get("acquisition_id") or uuid.uuid4().hex[:12]
+                )
+                if result.details.get("acquisition_manifest"):
                     copied, download_dir = self._save_live_acquisition_files(
                         case,
                         list(result.files),
                         Path(staging),
                         download_parent,
                         acquisition_id,
+                        audit,
+                        audit_start,
+                        result,
                         status,
                     )
                     result.details["download_directory"] = str(
@@ -1130,6 +1372,15 @@ class CaseManagementPage(QWidget):
                     )
                 else:
                     copied = []
+                    result.details["acquisition_id"] = acquisition_id
+                    self._save_live_acquisition_audit(
+                        case, audit, audit_start, acquisition_id
+                    )
+                    if result.files:
+                        raise RuntimeError(
+                            "Acquisition returned files without a provenance manifest; "
+                            "the files were not accepted into the case."
+                        )
                 if password is not None:
                     password = ""
                 status.close()

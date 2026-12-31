@@ -6,7 +6,16 @@ import pandas as pd
 from . import EvidenceIntegrityError
 from . import engines as E
 from .explain import diagnose
-from .ingest import bluetooth, capture_analyzer, companion, firmware, hardware, network, storage
+from .ingest import (
+    bluetooth,
+    capture_analyzer,
+    companion,
+    firmware,
+    hardware,
+    hw_ble_log,
+    network,
+    storage,
+)
 from .profile import (
     PLAUSIBILITY_LIMITS,
     build_profile,
@@ -59,16 +68,16 @@ def _parse_csv_timestamps(values):
     return parsed
 
 
-def parse_csv(p, res):
-    """Map supported CSV aliases and documented wearable export filenames."""
+def parse_csv(p, res, delimiter=",", vendor="csv"):
+    """Map supported delimited-text aliases and documented wearable exports."""
     def read_csv(row_limit):
-        columns = pd.read_csv(p, nrows=0).columns
+        columns = pd.read_csv(p, sep=delimiter, nrows=0).columns
         participant_dtypes = {
             column: "string"
             for column in columns
             if str(column).strip().lower() in PARTICIPANT_ID_COLUMNS
         }
-        return pd.read_csv(p, nrows=row_limit, dtype=participant_dtypes)
+        return pd.read_csv(p, sep=delimiter, nrows=row_limit, dtype=participant_dtypes)
 
     try:
         df = read_csv(MAX_CSV_ROWS + 1)
@@ -76,12 +85,12 @@ def parse_csv(p, res):
         df = read_csv(MAX_CSV_ROWS)
         if len(df) == MAX_CSV_ROWS:
             res.truncation_notes.append(
-                f"CSV reached the {MAX_CSV_ROWS:,}-row analysis limit; trailing rows "
+                f"{vendor.upper()} reached the {MAX_CSV_ROWS:,}-row analysis limit; trailing rows "
                 "could not be safely validated and were not analysed."
             )
     if len(df) > MAX_CSV_ROWS:
         res.truncation_notes.append(
-            f"CSV exceeded the {MAX_CSV_ROWS:,}-row analysis limit; later rows were not analysed."
+            f"{vendor.upper()} exceeded the {MAX_CSV_ROWS:,}-row analysis limit; later rows were not analysed."
         )
         df = df.head(MAX_CSV_ROWS)
     col = lambda rx: next((c for c in df.columns if re.search(rx, str(c).strip(), re.I)), None)
@@ -173,7 +182,7 @@ def parse_csv(p, res):
                 df[c],
                 surface="other",
                 artifact=p.name,
-                vendor="csv",
+                vendor=vendor,
                 conf=.6,
                 participant_ids=participant_ids,
             )
@@ -494,24 +503,76 @@ class Analyzer:
                 ["Identify the record types or add a validated format mapping."],
                 .7,
             )
-        if k == "csv":
+        if k in ("csv", "tsv"):
             b = len(self.res.samples)
             try:
-                parsed = parse_csv(p, self.res)
+                parsed = parse_csv(
+                    p,
+                    self.res,
+                    delimiter="\t" if k == "tsv" else ",",
+                    vendor=k,
+                )
             except MixedSubjectsError as e:
                 return self.D(
                     p,
                     k,
                     "MIXED_SUBJECTS",
-                    "CSV contains multiple subject identifiers; records were not combined",
+                    f"{k.upper()} contains multiple subject identifiers; records were not combined",
                     basis + [str(e)],
                     ["No single-person activity or behaviour can be concluded from this mixed file."],
                     ["Split the file by subject identifier and analyse each subject separately."],
                     .95,
                 )
             self._check_cancel()
-            if parsed and len(self.res.samples) > b: return self.D(p, k, "DATA_EXTRACTED", f"CSV columns mapped heuristically: {len(self.res.samples) - b} samples", basis, ["Column meaning was inferred from header names"], conf=.6, n=len(self.res.samples) - b)
-            return self.D(p, k, "PROPRIETARY_UNDECODED", "CSV without recognisable time + heart-rate/step columns", basis, ["Meaning of the columns is unknown"], ["Provide a column dictionary"], .7)
+            if parsed and len(self.res.samples) > b:
+                return self.D(
+                    p,
+                    k,
+                    "DATA_EXTRACTED",
+                    f"{k.upper()} columns mapped heuristically: {len(self.res.samples) - b} samples",
+                    basis,
+                    ["Column meaning was inferred from header names"],
+                    conf=.6,
+                    n=len(self.res.samples) - b,
+                )
+            return self.D(
+                p,
+                k,
+                "PROPRIETARY_UNDECODED",
+                f"{k.upper()} without recognisable time + heart-rate/step columns",
+                basis,
+                ["Meaning of the columns is unknown"],
+                ["Provide a column dictionary"],
+                .7,
+            )
+        if k == "hw_ble_log":
+            _, r = self._ingest(hw_ble_log, p)
+            event_count = sum(
+                finding[0] == "bluetooth_bond_state_change"
+                for finding in r.findings
+            )
+            if event_count:
+                return self.D(
+                    p,
+                    k,
+                    "METADATA_EXTRACTED",
+                    f"{event_count} Bluetooth bond-state transition(s) extracted",
+                    basis + r.notes + r.truncation_notes,
+                    [
+                        "Bond-state transitions are device/pairing metadata, not health measurements.",
+                        "No device name or address was inferred from the log.",
+                    ],
+                )
+            return self.D(
+                p,
+                k,
+                "PROPRIETARY_UNDECODED",
+                "Bluetooth log identified, but no complete bond-state transition pairs were decoded",
+                basis + r.notes + r.truncation_notes,
+                ["No health measurements were inferred from log lines."],
+                ["Provide a log with paired previous-state and bond-state entries."],
+                .7,
+            )
         if k == "json":
             manifest_result = Result()
             if parse_health_connect_manifest(p, manifest_result):

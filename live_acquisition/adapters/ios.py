@@ -7,8 +7,10 @@ import shutil
 import tempfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
+import uuid
 
 from ..audit import AcquisitionAuditLog
+from ..manifest import build_manifest
 from ..models import AcquisitionResult, DeviceInfo, DevicePlatform, DeviceStatus
 
 _COVE_DOMAIN = "AppDomain-com.coveiot.ios.boat.prod"
@@ -38,6 +40,14 @@ def _unique_target(path: Path) -> Path:
         if not candidate.exists():
             return candidate
         index += 1
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def _bool_or_none(value: Any) -> bool | None:
@@ -239,7 +249,9 @@ async def _encrypted_backup(
 
         preserved = []
         hashes = {}
-        for index, source in enumerate(sorted(device_backup.rglob("*"))):
+        file_records: list[dict[str, object]] = []
+        acquisition_id = uuid.uuid4().hex[:12]
+        for source in sorted(device_backup.rglob("*")):
             if not source.is_file():
                 continue
             relative = _safe_relative_path(
@@ -252,6 +264,24 @@ async def _encrypted_backup(
             )
             shutil.copy2(source, target)
             preserved.append(target)
+            relative_target = _safe_relative_path(
+                target.relative_to(destination).as_posix()
+            )
+            encrypted_digest = _sha256_file(target)
+            file_records.append(
+                {
+                    "path": relative_target,
+                    "source_path": f"encrypted_backup/{relative}",
+                    "acquisition_method": "ios_backup",
+                    "bytes": target.stat().st_size,
+                    "sha256_host": encrypted_digest,
+                    "sha256_intake": encrypted_digest,
+                    "device_sha256": "NOT_AVAILABLE",
+                    "device_mtime_utc": "NOT_AVAILABLE",
+                    "device_hash_status": "not_available",
+                    "device_mtime_status": "not_available",
+                }
+            )
         for source in sorted(extracted_dir.rglob("*")):
             if not source.is_file():
                 continue
@@ -265,6 +295,24 @@ async def _encrypted_backup(
             )
             shutil.copy2(source, target)
             preserved.append(target)
+            relative_target = _safe_relative_path(
+                target.relative_to(destination).as_posix()
+            )
+            extracted_digest = _sha256_file(target)
+            file_records.append(
+                {
+                    "path": relative_target,
+                    "source_path": f"decrypted_health/{relative}",
+                    "acquisition_method": "ios_health_export",
+                    "bytes": target.stat().st_size,
+                    "sha256_host": extracted_digest,
+                    "sha256_intake": extracted_digest,
+                    "device_sha256": "NOT_AVAILABLE",
+                    "device_mtime_utc": "NOT_AVAILABLE",
+                    "device_hash_status": "not_available",
+                    "device_mtime_status": "not_available",
+                }
+            )
         for path in preserved:
             digest = hashlib.sha256()
             with path.open("rb") as handle:
@@ -278,8 +326,33 @@ async def _encrypted_backup(
                 device_id=device_info.device_id,
                 file=relative,
                 sha256=hashes[relative],
+                bytes=path.stat().st_size,
             )
         status = DeviceStatus.PARTIAL if count == 0 else DeviceStatus.READY
+        manifest, manifest_digest = build_manifest(
+            acquisition_id=acquisition_id,
+            acquisition_method="live_ios_backup",
+            package_path=f"intake/LIVE_{acquisition_id}",
+            device={
+                "device_id": device_info.device_id,
+                "model": device_info.model,
+                "os_version": device_info.os_version,
+                "trusted": device_info.trusted,
+                "locked": device_info.locked,
+                "jailbroken": device_info.jailbroken,
+                "backup_encrypted": True,
+            },
+            selected_options={
+                "encrypted_backup": True,
+                "health_domains_only": True,
+                "cove_domain": _COVE_DOMAIN,
+            },
+            files=file_records,
+            limitations=(
+                "Only Health-related and the Coveiot app domain were selected from the encrypted logical backup.",
+                "Apple Watch data is limited to information already synchronized to this iPhone.",
+            ),
+        )
         return AcquisitionResult(
             status,
             (
@@ -291,6 +364,7 @@ async def _encrypted_backup(
             sha256=hashes,
             partial=count == 0,
             details={
+                "acquisition_id": acquisition_id,
                 "device_id": device_info.device_id,
                 "model": device_info.model,
                 "os_version": device_info.os_version,
@@ -302,6 +376,8 @@ async def _encrypted_backup(
                 "cove_domain": _COVE_DOMAIN,
                 "cove_files_extracted": cove_count,
                 "apple_watch_data": "only data already synced to this iPhone",
+                "acquisition_manifest": manifest,
+                "manifest_sha256": manifest_digest,
             },
         )
 

@@ -218,6 +218,13 @@ class LiveHelperHandler(BaseHTTPRequestHandler):
         if not isinstance(profile, str):
             self._send_error_json(400, "An acquisition profile is required.")
             return
+        include_device_context = payload.get("include_device_context", True)
+        include_vendor_exports = payload.get("include_vendor_exports", False)
+        if not isinstance(include_device_context, bool) or not isinstance(
+            include_vendor_exports, bool
+        ):
+            self._send_error_json(400, "Acquisition options must be boolean values.")
+            return
         selected_exports = payload.get("selected_exports", [])
         if (
             not isinstance(selected_exports, list)
@@ -235,6 +242,7 @@ class LiveHelperHandler(BaseHTTPRequestHandler):
         if not self.state.consume_pairing_token(self.headers.get("X-Pairing-Token")):
             self._send_error_json(401, "Pairing token is missing, invalid, or already used.")
             return
+        preflight_audit_start = self.state.audit.entry_count
         device = _device_from_id(
             payload.get("platform", ""),
             payload.get("device_id", ""),
@@ -283,18 +291,58 @@ class LiveHelperHandler(BaseHTTPRequestHandler):
         transfer_directory = Path(
             tempfile.mkdtemp(prefix="wearable-live-transfer-")
         )
+        acquisition_audit = AcquisitionAuditLog(
+            transfer_directory / "live_acquisition.jsonl"
+        )
+        preflight_entries = self.state.audit.snapshot(preflight_audit_start)
+        for entry in preflight_entries:
+            entry_details = entry.get("details", {})
+            if not (
+                entry_details.get("device_id") == device.device_id
+                or (
+                    entry.get("action") == "DEVICE_COMMAND"
+                    and entry_details.get("platform") == device.platform.value
+                    and "device_id" not in entry_details
+                )
+            ):
+                continue
+            acquisition_audit.record("DEVICE_PREFLIGHT_AUDIT_EVENT", event=entry)
+        acquisition_audit.record(
+            "HELPER_ACQUISITION_CONFIRMED",
+            platform=device.platform.value,
+            profile=profile,
+            device_id=device.device_id,
+            model=device.model,
+            os_version=device.os_version,
+            include_device_context=include_device_context,
+            include_vendor_exports=include_vendor_exports,
+            selected_exports=selected_exports,
+        )
         try:
             result = acquire_device(
                 device,
                 transfer_directory,
-                self.state.audit,
+                acquisition_audit,
                 password=password,
                 selected_exports=selected_exports,
+                include_device_context=include_device_context,
+                include_vendor_exports=include_vendor_exports,
                 profile=profile,
             )
         except Exception:
             _remove_transfer_directory(transfer_directory)
             raise
+        audit_entries = acquisition_audit.snapshot()
+        audit_digest = acquisition_audit.sha256()
+        result.details["audit_entries"] = audit_entries
+        result.details["audit_log_sha256"] = audit_digest
+        self.state.audit.record(
+            "HELPER_ACQUISITION_AUDIT_LINK",
+            acquisition_id=result.details.get("acquisition_id"),
+            device_id=device.device_id,
+            audit_log_sha256=audit_digest,
+            entries=len(audit_entries),
+        )
         files = []
         for path in result.files:
             try:
@@ -373,6 +421,13 @@ class LiveHelperHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"devices": [_device_to_dict(item) for item in devices]})
                 return
             if self.path == "/v1/preview":
+                include_vendor_exports = payload.get(
+                    "include_vendor_exports", False
+                )
+                if not isinstance(include_vendor_exports, bool):
+                    raise ValueError(
+                        "The vendor-export inspection option must be a boolean."
+                    )
                 device = _device_from_id(
                     payload.get("platform", ""),
                     payload.get("device_id", ""),
@@ -380,7 +435,11 @@ class LiveHelperHandler(BaseHTTPRequestHandler):
                 )
                 assessment = assess_device(device)
                 exports = (
-                    list_exports(device, self.state.audit)
+                    list_exports(
+                        device,
+                        self.state.audit,
+                        include_vendor_exports=include_vendor_exports,
+                    )
                     if assessment.status.value not in {"unsupported", "denied", "disconnected"}
                     else []
                 )

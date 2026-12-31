@@ -3,15 +3,29 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shlex
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Sequence
+import uuid
 
 from ..audit import AcquisitionAuditLog
+from ..manifest import build_manifest
 from ..models import AcquisitionResult, DeviceInfo, DevicePlatform, DeviceStatus
 
-_EXPORT_SUFFIXES = {".csv", ".db", ".fit", ".gpx", ".json", ".sqlite", ".tcx", ".xml", ".zip"}
+_EXPORT_SUFFIXES = {
+    ".csv",
+    ".db",
+    ".fit",
+    ".gpx",
+    ".json",
+    ".log",
+    ".sqlite",
+    ".tcx",
+    ".xml",
+    ".zip",
+}
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9._ -]{1,180}$")
 _COMPANION_APP_HINTS = (
     "fitbit",
@@ -42,6 +56,8 @@ _SENSITIVE_ACQUISITION_NAMES = {
     "Full_Notifications.txt",
     "Notification_History_Status.txt",
     "Bugreport.zip",
+    "Device_Properties.txt",
+    "Third_Party_Applications.txt",
 }
 
 _ADB_ALLOWLIST = {
@@ -114,6 +130,94 @@ def _shell(
 ) -> str:
     audit.command(command, platform="android", device_id=serial)
     return str(device.shell(command, timeout=timeout)).strip()
+
+
+def _remote_file_metadata(
+    device, audit: AcquisitionAuditLog, serial: str, remote_path: str
+) -> dict[str, str | None]:
+    metadata: dict[str, str | None] = {
+        "device_sha256": None,
+        "device_mtime_utc": None,
+        "device_hash_status": "unavailable",
+        "device_mtime_status": "unavailable",
+    }
+    quoted_path = shlex.quote(remote_path)
+    try:
+        output = _shell(
+            device, audit, serial, f"sha256sum {quoted_path}", timeout=60
+        )
+        match = re.match(r"^([0-9a-fA-F]{64})\s", output)
+        if match:
+            metadata["device_sha256"] = match.group(1).lower()
+            metadata["device_hash_status"] = "available"
+        elif output:
+            metadata["device_hash_status"] = "unsupported_or_unreadable"
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        metadata["device_hash_status"] = f"unavailable:{type(error).__name__}"
+    try:
+        output = _shell(
+            device, audit, serial, f"stat -c %Y {quoted_path}", timeout=30
+        )
+        if output.isdigit():
+            metadata["device_mtime_utc"] = datetime.fromtimestamp(
+                int(output), timezone.utc
+            ).isoformat()
+            metadata["device_mtime_status"] = "available"
+        elif output:
+            metadata["device_mtime_status"] = "unsupported_or_unreadable"
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        metadata["device_mtime_status"] = f"unavailable:{type(error).__name__}"
+    return metadata
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _package_preflight(
+    device, audit: AcquisitionAuditLog, serial: str, package: str
+) -> dict[str, object]:
+    output = _shell(
+        device,
+        audit,
+        serial,
+        f"dumpsys package {shlex.quote(package)}",
+        timeout=60,
+    )
+    version_match = re.search(r"\bversionName=([^\s]+)", output)
+    debuggable = bool(re.search(r"\bDEBUGGABLE\b", output))
+    result: dict[str, object] = {
+        "package": package,
+        "version": version_match.group(1) if version_match else "unavailable",
+        "debuggable": debuggable,
+        "granted_health_permissions": sorted(
+            {
+                match.group(1)
+                for match in re.finditer(
+                    r"(android\.permission\.health\.[A-Za-z0-9_]+)\s*:\s*granted=true",
+                    output,
+                    flags=re.IGNORECASE,
+                )
+            }
+        ),
+        "run_as_preflight": "not_attempted",
+    }
+    if debuggable:
+        try:
+            result["run_as_preflight"] = _shell(
+                device,
+                audit,
+                serial,
+                f"run-as {shlex.quote(package)} id",
+                timeout=30,
+            )
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            result["run_as_preflight"] = f"failed:{type(error).__name__}"
+    return result
 
 
 def discover(audit: AcquisitionAuditLog) -> list[DeviceInfo]:
@@ -194,7 +298,10 @@ def discover(audit: AcquisitionAuditLog) -> list[DeviceInfo]:
 
 
 def list_exports(
-    device_info: DeviceInfo, audit: AcquisitionAuditLog
+    device_info: DeviceInfo,
+    audit: AcquisitionAuditLog,
+    *,
+    include_vendor_exports: bool = False,
 ) -> list[dict[str, object]]:
     try:
         import adbutils
@@ -211,41 +318,99 @@ def list_exports(
             device_id=device_info.device_id,
         )
         device = adbutils.adb.device(serial=device_info.device_id)
-        for folder in ("/sdcard/Download", "/sdcard/Documents"):
-            output = _shell(
-                device,
-                audit,
-                device_info.device_id,
-                f"find {folder} -maxdepth 1 -type f",
-            )
-            for raw_path in output.splitlines():
-                path_text = raw_path.strip()
-                name = PurePosixPath(path_text).name
-                if (
-                    not path_text.startswith(f"{folder}/")
-                    or PurePosixPath(path_text).parent.as_posix() != folder
-                    or name in {"", ".", ".."}
-                    or not _SAFE_NAME.fullmatch(name)
-                    or PurePosixPath(name).suffix.lower() not in _EXPORT_SUFFIXES
-                ):
-                    continue
-                candidates.append(
-                    {
-                        "name": f"{PurePosixPath(folder).name}/{name}",
-                        "remote_path": path_text,
-                        "kind": "pull",
-                        "sensitive": False,
-                        "default_checked": True,
-                    }
+        if include_vendor_exports:
+            for folder in ("/sdcard/Download", "/sdcard/Documents"):
+                output = _shell(
+                    device,
+                    audit,
+                    device_info.device_id,
+                    f"find {shlex.quote(folder)} -type f",
+                    timeout=120,
                 )
+                listing_marker = _permission_or_exception_output(output)
+                if listing_marker:
+                    audit.record(
+                        "EXPORT_LISTING_FAILED",
+                        platform="android",
+                        device_id=device_info.device_id,
+                        directory=folder,
+                        output=listing_marker,
+                    )
+                for raw_path in output.splitlines():
+                    path_text = raw_path.strip()
+                    if not path_text.startswith(f"{folder}/"):
+                        continue
+                    relative = path_text[len(folder) + 1 :]
+                    parts = PurePosixPath(relative).parts
+                    if (
+                        not parts
+                        or any(not _SAFE_NAME.fullmatch(part) for part in parts)
+                        or any(part in {"", ".", ".."} for part in parts)
+                        or PurePosixPath(parts[-1]).suffix.lower()
+                        not in _EXPORT_SUFFIXES
+                    ):
+                        continue
+                    candidates.append(
+                        {
+                            "name": (
+                                f"{PurePosixPath(folder).name}/"
+                                f"{PurePosixPath(relative).as_posix()}"
+                            ),
+                            "remote_path": path_text,
+                            "kind": "pull",
+                            "sensitive": False,
+                            "default_checked": True,
+                            "acquisition_method": "user_export",
+                        }
+                    )
         for name, command in _ADB_ALLOWLIST.items():
             candidates.append(
                 {
                     "name": f"ADB/{name}",
+                    "display_name": (
+                        "ADB/Device_Properties.txt (full getprop property dump)"
+                        if name == "Device_Properties.txt"
+                        else f"ADB/{name}"
+                    ),
                     "remote_path": name,
                     "kind": command["kind"],
                     "sensitive": name in _SENSITIVE_ACQUISITION_NAMES,
                     "default_checked": False,
+                    "acquisition_method": {
+                        "bugreport": "bugreport",
+                        "host": "adb_host",
+                        "shell": "adb_shell",
+                    }[str(command["kind"])],
+                }
+            )
+        try:
+            snoop_output = _shell(
+                device,
+                audit,
+                device_info.device_id,
+                "find /sdcard -maxdepth 1 -type f -name btsnoop_hci.log",
+                timeout=30,
+            )
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            snoop_output = ""
+            audit.record(
+                "BLUETOOTH_SNOOP_DISCOVERY_FAILED",
+                platform="android",
+                device_id=device_info.device_id,
+                error=type(error).__name__,
+            )
+        if "/sdcard/btsnoop_hci.log" in snoop_output.splitlines():
+            candidates.append(
+                {
+                    "name": "ADB/Bluetooth_Snoop.log",
+                    "display_name": (
+                        "ADB/Bluetooth HCI snoop log (opt-in; communications metadata)"
+                    ),
+                    "remote_path": "/sdcard/btsnoop_hci.log",
+                    "kind": "pull",
+                    "sensitive": True,
+                    "default_checked": False,
+                    "acquisition_method": "user_export",
                 }
             )
     except Exception as error:
@@ -260,6 +425,9 @@ def acquire_exports(
     destination: str | Path,
     selected_names: Sequence[str],
     audit: AcquisitionAuditLog,
+    *,
+    include_device_context: bool = True,
+    include_vendor_exports: bool = False,
 ) -> AcquisitionResult:
     try:
         import adbutils
@@ -276,7 +444,9 @@ def acquire_exports(
 
     allowed = {
         entry["name"]: entry
-        for entry in list_exports(device_info, audit)
+        for entry in list_exports(
+            device_info, audit, include_vendor_exports=include_vendor_exports
+        )
     }
     if any(name not in allowed for name in selected_names):
         return AcquisitionResult(
@@ -301,6 +471,66 @@ def acquire_exports(
     output_dir.mkdir(parents=True, exist_ok=True)
     copied = []
     hashes = {}
+    file_records: list[dict[str, object]] = []
+    acquisition_id = uuid.uuid4().hex[:12]
+
+    def record_output(
+        path: Path,
+        acquisition_method: str,
+        source_path: str,
+        remote_metadata: dict[str, str | None] | None = None,
+        description: str | None = None,
+    ) -> str:
+        relative = _safe_relative_path(path.relative_to(output_dir).as_posix())
+        digest = _sha256_file(path)
+        hashes[relative] = digest
+        metadata = remote_metadata or {}
+        device_digest = metadata.get("device_sha256")
+        file_record: dict[str, object] = {
+            "path": relative,
+            "source_path": source_path,
+            "acquisition_method": acquisition_method,
+            "bytes": path.stat().st_size,
+            "sha256_host": digest,
+            "sha256_intake": digest,
+            "device_sha256": metadata.get("device_sha256") or "NOT_AVAILABLE",
+            "device_mtime_utc": metadata.get("device_mtime_utc") or "NOT_AVAILABLE",
+            "device_hash_status": metadata.get(
+                "device_hash_status", "not_applicable"
+            ),
+            "device_mtime_status": metadata.get(
+                "device_mtime_status", "not_applicable"
+            ),
+        }
+        if description:
+            file_record["description"] = description
+        if device_digest:
+            file_record["device_host_hash_match"] = device_digest == digest
+            if device_digest != digest:
+                audit.record(
+                    "DEVICE_HOST_HASH_MISMATCH",
+                    platform="android",
+                    device_id=device_info.device_id,
+                    file=relative,
+                    device_sha256=device_digest,
+                    host_sha256=digest,
+                )
+        else:
+            file_record["device_host_hash_match"] = "NOT_AVAILABLE"
+        file_records.append(file_record)
+        audit.record(
+            "FILE_SHA256",
+            platform="android",
+            device_id=device_info.device_id,
+            file=relative,
+            sha256=digest,
+            bytes=path.stat().st_size,
+            acquisition_method=acquisition_method,
+            source_path=source_path,
+        )
+        copied.append(path)
+        return relative
+
     try:
         package_output = _shell(
             device, audit, device_info.device_id, "pm list packages -3"
@@ -324,74 +554,137 @@ def acquire_exports(
             )
         }
     )
-    app_data_access = {}
+    companion_preflight = []
+    for package in companion_packages:
+        try:
+            companion_preflight.append(
+                _package_preflight(device, audit, device_info.device_id, package)
+            )
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            companion_preflight.append(
+                {
+                    "package": package,
+                    "version": "unavailable",
+                    "debuggable": "unavailable",
+                    "run_as_preflight": "not_attempted",
+                    "preflight_error": type(error).__name__,
+                }
+            )
+
+    app_data_access: dict[str, dict[str, str]] = {}
     command_failures = {}
     for package in companion_packages:
-        if package not in _COMPANION_APP_PACKAGES:
-            continue
-        remote_path = f"/sdcard/Android/data/{package}"
-        target_dir = output_dir / "AndroidData" / package
-        try:
-            pulled = device.sync.pull(remote_path, str(target_dir))
-            if pulled and target_dir.exists():
-                app_data_access[package] = "accessible"
-            else:
-                app_data_access[package] = "not accessible"
-        except Exception as error:
-            app_data_access[package] = f"not accessible ({type(error).__name__})"
-        if target_dir.exists():
-            for source in sorted(target_dir.rglob("*")):
-                if not source.is_file():
-                    continue
-                relative = _safe_relative_path(source.relative_to(output_dir).as_posix())
-                digest = hashlib.sha256(source.read_bytes()).hexdigest()
-                hashes[relative] = digest
-                audit.record(
-                    "FILE_SHA256",
+        package_access: dict[str, str] = {}
+        for area, remote_root, output_area in (
+            ("data", f"/sdcard/Android/data/{package}", "AndroidData"),
+            ("media", f"/sdcard/Android/media/{package}", "AndroidMedia"),
+        ):
+            listing_output = ""
+            try:
+                listing_output = _shell(
+                    device,
+                    audit,
+                    device_info.device_id,
+                    f"find {shlex.quote(remote_root)} -type f",
+                    timeout=120,
+                )
+                listed_paths = [
+                    path.strip()
+                    for path in listing_output.splitlines()
+                    if path.strip().startswith(f"{remote_root}/")
+                ]
+                listing_error = (
+                    "unavailable"
+                    if _permission_or_exception_output(listing_output)
+                    else None
+                )
+                if listing_error:
+                    command_failures[f"listing:{package}:{area}"] = listing_error
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                listed_paths = []
+                listing_error = f"failed:{type(error).__name__}"
+                command_failures[f"listing:{package}:{area}"] = listing_error
+            listing_path = (
+                output_dir
+                / "DeviceListings"
+                / f"{package}_{area}_files.json"
+            )
+            listing_path.parent.mkdir(parents=True, exist_ok=True)
+            listing_path.write_text(
+                json.dumps(
+                    {
+                        "package": package,
+                        "area": area,
+                        "remote_root": remote_root,
+                        "status": listing_error or "listed",
+                        "error": listing_output if listing_error else None,
+                        "files": listed_paths,
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            record_output(
+                listing_path,
+                "device_listing",
+                f"find {remote_root} -type f",
+            )
+
+            if package not in _COMPANION_APP_PACKAGES:
+                package_access[area] = "listed_only"
+                continue
+            target_dir = output_dir / output_area / package
+            try:
+                audit.command(
+                    "adb sync pull",
                     platform="android",
                     device_id=device_info.device_id,
-                    file=relative,
-                    sha256=digest,
+                    source=remote_root,
+                    destination=_safe_relative_path(
+                        target_dir.relative_to(output_dir).as_posix()
+                    ),
                 )
-                copied.append(source)
-    context = {
-        "schema_version": 1,
-        "captured_at_utc": datetime.now(timezone.utc).isoformat(),
-        "capture_scope": (
-            "non-rooted Android device context and selected ADB and "
-            "smartwatch companion-app evidence"
-        ),
-        "device": {
-            "model": device_info.model,
-            "os_version": device_info.os_version,
-            "manufacturer": device_info.properties.get("ro.product.manufacturer"),
-            "android_sdk": device_info.properties.get("ro.build.version.sdk"),
-            "trusted": device_info.trusted,
-            "rooted": device_info.rooted,
-        },
-        "smartwatch_companion_packages": companion_packages,
-        "android_data_access": app_data_access,
-        "adb_command_failures": command_failures,
-        "limitations": [
-            "Only package identifiers matching known companion-app names are retained.",
-            "ADB command outputs are individually selected; sensitive account, message, call-log, notification, contact, and bug-report items are opt-in.",
-            "User-visible vendor exports are included only when individually selected.",
-        ],
-    }
-    context_path = output_dir / "android_smartwatch_context.json"
-    context_path.write_text(
-        json.dumps(context, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
-    digest = hashlib.sha256(context_path.read_bytes()).hexdigest()
-    hashes[context_path.name] = digest
-    audit.record(
-        "FILE_SHA256",
-        platform="android",
-        device_id=device_info.device_id,
-        file=context_path.name,
-        sha256=digest,
-    )
-    copied.append(context_path)
+                pulled = device.sync.pull(remote_root, str(target_dir))
+                package_access[area] = (
+                    "accessible"
+                    if target_dir.exists()
+                    and (pulled or any(target_dir.rglob("*")))
+                    else "not accessible"
+                )
+                if package_access[area] == "not accessible":
+                    command_failures[f"pull:{package}:{area}"] = package_access[area]
+                    audit.record(
+                        "ADB_TRANSFER_FAILED",
+                        platform="android",
+                        device_id=device_info.device_id,
+                        source=remote_root,
+                        error="not accessible",
+                    )
+            except Exception as error:
+                package_access[area] = f"not accessible ({type(error).__name__})"
+                command_failures[f"pull:{package}:{area}"] = package_access[area]
+                audit.record(
+                    "ADB_TRANSFER_FAILED",
+                    platform="android",
+                    device_id=device_info.device_id,
+                    source=remote_root,
+                    error=type(error).__name__,
+                )
+            if target_dir.exists():
+                for source in sorted(target_dir.rglob("*")):
+                    if not source.is_file():
+                        continue
+                    relative_source = source.relative_to(target_dir).as_posix()
+                    remote_source = f"{remote_root}/{relative_source}"
+                    metadata = _remote_file_metadata(
+                        device, audit, device_info.device_id, remote_source
+                    )
+                    record_output(source, "adb_pull", remote_source, metadata)
+        app_data_access[package] = package_access
+
+    transfer_error = None
     for name in selected_names:
         entry = allowed[name]
         if entry["kind"] == "pull":
@@ -399,6 +692,9 @@ def acquire_exports(
             relative = _safe_relative_path(name)
             target = output_dir / Path(*relative.split("/"))
             target.parent.mkdir(parents=True, exist_ok=True)
+            remote_metadata = _remote_file_metadata(
+                device, audit, device_info.device_id, str(source)
+            )
             audit.command(
                 "adb sync pull",
                 platform="android",
@@ -411,33 +707,28 @@ def acquire_exports(
             except Exception as error:
                 if target.exists():
                     target.unlink()
-                return AcquisitionResult(
-                    DeviceStatus.DISCONNECTED,
-                    f"Android transfer stopped ({type(error).__name__}); {len(copied)} file(s) were acquired before interruption.",
-                    files=tuple(copied),
-                    sha256=hashes,
-                    partial=True,
-                    details={
-                        "model": device_info.model,
-                        "os_version": device_info.os_version,
-                        "metrics_source": (
-                            "filtered device context, allowlisted ADB outputs, "
-                            "and user-visible vendor exports"
-                        ),
-                        "smartwatch_companion_packages": companion_packages,
-                    },
+                transfer_error = (
+                    f"Android transfer stopped ({type(error).__name__})."
                 )
-            relative = _safe_relative_path(target.relative_to(output_dir).as_posix())
-            digest = hashlib.sha256(target.read_bytes()).hexdigest()
-            hashes[relative] = digest
-            audit.record(
-                "FILE_SHA256",
-                platform="android",
-                device_id=device_info.device_id,
-                file=relative,
-                sha256=digest,
+                command_failures[relative] = transfer_error
+                audit.record(
+                    "ADB_TRANSFER_FAILED",
+                    platform="android",
+                    device_id=device_info.device_id,
+                    source=source,
+                    error=type(error).__name__,
+                )
+                break
+            metadata = {
+                **remote_metadata,
+                "device_hash_status": remote_metadata["device_hash_status"],
+            }
+            record_output(
+                target,
+                str(entry.get("acquisition_method", "user_export")),
+                str(source),
+                metadata,
             )
-            copied.append(target)
             continue
 
         output_name = _safe_relative_path(name)
@@ -556,39 +847,117 @@ def acquire_exports(
                 encoding="utf-8",
             )
 
-        relative = _safe_relative_path(target.relative_to(output_dir).as_posix())
-        digest = hashlib.sha256(target.read_bytes()).hexdigest()
-        hashes[relative] = digest
-        audit.record(
-            "FILE_SHA256",
-            platform="android",
-            device_id=device_info.device_id,
-            file=relative,
-            sha256=digest,
+        record_output(
+            target,
+            str(entry.get("acquisition_method", "adb_shell")),
+            str(allowlist_entry.get("command", entry["remote_path"])),
+            description=(
+                "Full Android property dump produced by getprop."
+                if entry["remote_path"] == "Device_Properties.txt"
+                else None
+            ),
         )
-        copied.append(target)
 
-    context["adb_command_failures"] = command_failures
-    context_path = output_dir / "android_smartwatch_context.json"
-    context_path.write_text(
-        json.dumps(context, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    if include_device_context:
+        context = {
+            "schema_version": 1,
+            "captured_at_utc": datetime.now(timezone.utc).isoformat(),
+            "capture_scope": (
+                "Non-rooted Android device context and selected ADB and "
+                "smartwatch companion-app evidence."
+            ),
+            "device": {
+                "model": device_info.model,
+                "os_version": device_info.os_version,
+                "manufacturer": device_info.properties.get(
+                    "ro.product.manufacturer"
+                ),
+                "android_sdk": device_info.properties.get("ro.build.version.sdk"),
+                "trusted": device_info.trusted,
+                "locked": device_info.locked,
+                "rooted": device_info.rooted,
+                "adb_authorized": device_info.properties.get("adb_authorized"),
+                "bootloader_locked": device_info.properties.get(
+                    "bootloader_locked"
+                ),
+            },
+            "smartwatch_companion_packages": companion_preflight,
+            "android_data_access": app_data_access,
+            "adb_command_failures": command_failures,
+            "limitations": [
+                "This context lists known companion apps, not every installed application.",
+                "The full third-party application list is included only when ADB/Third_Party_Applications.txt is selected.",
+                "Device_Properties.txt is a full getprop dump when selected.",
+                "ADB command outputs are individually selected; sensitive account, message, call-log, notification, contact, and bug-report items are opt-in.",
+                "User-visible Download and Documents exports are inspected only when the examiner opts in, then selected files are acquired.",
+                "App-private databases are not accessed; run-as is only checked for packages reported as debuggable.",
+                "Health Connect permissions are recorded when exposed by package diagnostics; the private Health Connect datastore is not read by this ADB workflow.",
+            ],
+        }
+        context_path = output_dir / "android_smartwatch_context.json"
+        context_path.write_text(
+            json.dumps(context, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        record_output(
+            context_path,
+            "device_context",
+            "read-only ADB device and companion-app preflight",
+        )
+
+    manifest, digest = build_manifest(
+        acquisition_id=acquisition_id,
+        acquisition_method="live_adb",
+        package_path=f"intake/LIVE_{acquisition_id}",
+        device={
+            "device_id": device_info.device_id,
+            "model": device_info.model,
+            "os_version": device_info.os_version,
+            "manufacturer": device_info.properties.get("ro.product.manufacturer"),
+            "android_sdk": device_info.properties.get("ro.build.version.sdk"),
+            "trusted": device_info.trusted,
+            "locked": device_info.locked,
+            "rooted": device_info.rooted,
+            "properties": device_info.properties,
+            "companion_apps": companion_preflight,
+        },
+        selected_options={
+            "selected_exports": list(selected_names),
+            "include_device_context": include_device_context,
+            "include_vendor_exports": include_vendor_exports,
+        },
+        files=file_records,
+        limitations=(
+            "Only read-only ADB commands and user-visible export locations are used.",
+            "App-private storage is not accessed.",
+        ),
     )
-    digest = hashlib.sha256(context_path.read_bytes()).hexdigest()
-    hashes[context_path.name] = digest
-    audit.record(
-        "FILE_SHA256",
-        platform="android",
-        device_id=device_info.device_id,
-        file=context_path.name,
-        sha256=digest,
-    )
+    if transfer_error:
+        return AcquisitionResult(
+            DeviceStatus.DISCONNECTED,
+            f"{transfer_error} {len(copied)} file(s) were acquired before interruption.",
+            files=tuple(copied),
+            sha256=hashes,
+            partial=True,
+            details={
+                "acquisition_id": acquisition_id,
+                "model": device_info.model,
+                "os_version": device_info.os_version,
+                "smartwatch_companion_packages": companion_packages,
+                "companion_preflight": companion_preflight,
+                "android_data_access": app_data_access,
+                "adb_command_failures": command_failures,
+                "acquisition_manifest": manifest,
+                "manifest_sha256": digest,
+            },
+        )
     return AcquisitionResult(
         DeviceStatus.PARTIAL,
-        "Filtered Android device context, selected ADB outputs, and public vendor exports acquired. App-private health databases were not accessed.",
+        "Selected Android evidence acquired using read-only ADB; app-private health databases were not accessed.",
         files=tuple(copied),
         sha256=hashes,
         partial=True,
         details={
+            "acquisition_id": acquisition_id,
             "model": device_info.model,
             "os_version": device_info.os_version,
             "trusted": device_info.trusted,
@@ -596,12 +965,15 @@ def acquire_exports(
             "rooted": device_info.rooted,
             "wearable_os_version": device_info.wearable_os_version,
             "metrics_source": (
-                "filtered device context, allowlisted ADB outputs, "
-                "and user-visible vendor exports"
+                "selected read-only ADB outputs, companion-app public listings, "
+                "and opted-in user-visible vendor exports"
             ),
             "smartwatch_companion_packages": companion_packages,
+            "companion_preflight": companion_preflight,
             "android_data_access": app_data_access,
             "adb_command_failures": command_failures,
             "private_health_data": "not acquired",
+            "acquisition_manifest": manifest,
+            "manifest_sha256": digest,
         },
     )

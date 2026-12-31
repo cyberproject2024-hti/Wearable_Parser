@@ -1109,7 +1109,11 @@ class AnalysisPage(QWidget):
                 dest = intake_dir / src.name
                 if src.resolve() != dest.resolve():
                     atomic_copy_file(src, dest)
-                case.add_evidence(dest, surface=values["interface"])
+                case.add_evidence(
+                    dest,
+                    surface=values["interface"],
+                    acquisition_method="manual_upload",
+                )
                 copied_files.append(dest)
 
             case.log(

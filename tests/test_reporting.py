@@ -364,14 +364,166 @@ def test_heart_rate_only_report_omits_other_categories_and_checks_stats(tmp_path
     assert "report_hr_timeline" in insights["report_figures"]
     assert insights["report_figures"] == ["report_hr_timeline"]
     assert [section["title"] for section in sections] == [
+        "Chain of custody",
         "Evidence overview",
         "Visual analysis",
         "Notable observations",
     ]
-    assert "Chain of custody" not in html
+    assert "Chain of custody" in html
+    assert "Device summary" not in html
+    assert "Human-related data coverage" not in html
     assert "Analysis parameters" not in html
     assert "Recovered metrics" not in html
     assert "Method notes" not in html
+
+
+def test_live_report_places_coverage_before_findings_and_marks_parsed_data(tmp_path):
+    path = tmp_path / "heart_rate.csv"
+    path.write_text(
+        "timestamp,heart_rate\n"
+        "2024-01-01T08:00:00Z,70\n"
+        "2024-01-01T08:01:00Z,72\n",
+        encoding="utf-8",
+    )
+    case, outcome, samples, findings, profile = _analyze(path, tmp_path)
+    meta = {
+        "files": [path.name],
+        "input_evidence": [{"name": path.name, "sha256": "a" * 64}],
+        "live_acquisitions": [
+            {
+                "acquisition_id": "acq-1",
+                "acquisition_method": "live_adb",
+                "device": {"manufacturer": "Test", "model": "Watch"},
+                "selected_options": {
+                    "include_device_context": False,
+                    "include_vendor_exports": False,
+                },
+                "files": [
+                    {
+                        "path": path.name,
+                        "source_path": "/sdcard/Android/data/com.test/heart_rate.csv",
+                        "acquisition_method": "adb_pull",
+                    }
+                ],
+                "searched_locations": [
+                    {
+                        "location": "/sdcard/Android/data/com.test",
+                        "status": "listed",
+                        "reason": None,
+                    }
+                ],
+                "access_results": [],
+                "command_failures": {},
+                "app_presence": [],
+                "acquisition_status": "PARTIAL",
+            }
+        ],
+        "custody_summary": {
+            "report_snapshot": {
+                "custody_chain_result": "MATCH",
+                "summary_rows": [
+                    {
+                        "Case ID": case.id,
+                        "Evidence ID": "acq-1",
+                        "Examiner": "examiner",
+                        "Acquisition method": "live_adb",
+                        "Acquisition time": "2024-01-01T08:00:00Z",
+                        "Timezone": "UTC",
+                        "Source device": "Test · Watch",
+                        "File count": 1,
+                        "Package inventory SHA-256 at intake": "b" * 64,
+                        "Package inventory SHA-256 before analysis": "b" * 64,
+                        "Package inventory SHA-256 at report generation": "b" * 64,
+                        "Result": "MATCH",
+                        "Custody log entries": 5,
+                    }
+                ],
+                "file_rows": [],
+            }
+        },
+    }
+    insights = build_insights(samples, findings, profile, "UTC")
+
+    sections = build_report_model(
+        case, samples, findings, profile, outcome, "UTC", meta, insights
+    )
+    titles = [section["title"] for section in sections]
+    assert titles[:4] == [
+        "Chain of custody",
+        "Device summary",
+        "Human-related data coverage",
+        "Evidence overview",
+    ]
+    coverage = next(
+        section
+        for section in sections
+        if section["title"] == "Human-related data coverage"
+    )["tables"][0][1].set_index("Category")
+    assert coverage.loc["Heart rate", "Status"] == "PARSED"
+    assert coverage.loc["Heart rate", "Record count"] == 2
+    assert coverage.loc["Sleep", "Status"] == "NOT_FOUND"
+    assert coverage.loc["App presence", "Status"] == "NOT_SELECTED"
+    assert coverage.loc["Device info", "Status"] == "PARSED"
+    html = build_report(
+        case, samples, findings, profile, outcome, "UTC", meta, insights
+    )
+    pdf = build_pdf(case, samples, findings, profile, outcome, "UTC", meta, insights)
+    assert pdf.startswith(b"%PDF")
+    assert "Package inventory SHA-256 at intake" in html
+    assert "No human-related health" not in html
+
+
+def test_live_unknown_file_is_present_unparsed_without_empty_graph(tmp_path):
+    path = tmp_path / "unknown.bin"
+    path.write_bytes(b"\x00\x01unrecognized")
+    case, outcome, samples, findings, profile = _analyze(path, tmp_path)
+    unsupported = next(
+        item
+        for item in outcome["determinations"]
+        if item.get("artifact") == path.name
+    )
+    unsupported["status"] = "UNSUPPORTED"
+    meta = {
+        "files": [path.name],
+        "live_acquisitions": [
+            {
+                "acquisition_id": "acq-unknown",
+                "acquisition_method": "live_adb",
+                "device": {},
+                "selected_options": {"include_vendor_exports": True},
+                "files": [
+                    {
+                        "path": path.name,
+                        "source_path": "/sdcard/Download/unknown.bin",
+                        "acquisition_method": "user_export",
+                    }
+                ],
+                "searched_locations": [
+                    {"location": "/sdcard/Download", "status": "listed"}
+                ],
+                "access_results": [],
+                "command_failures": {},
+                "app_presence": [],
+            }
+        ],
+    }
+    sections = build_report_model(
+        case,
+        samples,
+        findings,
+        profile,
+        outcome,
+        "UTC",
+        meta,
+        build_insights(samples, findings, profile, "UTC"),
+    )
+    coverage = next(
+        section
+        for section in sections
+        if section["title"] == "Human-related data coverage"
+    )["tables"][0][1].set_index("Category")
+    assert coverage.loc["Other human-related data", "Status"] == "PRESENT_UNPARSED"
+    assert "Visual analysis" not in [section["title"] for section in sections]
 
 
 def test_participant_window_scopes_report_tables_and_visual_analysis(tmp_path):
@@ -412,7 +564,12 @@ def test_participant_window_scopes_report_tables_and_visual_analysis(tmp_path):
     assert scoped["samples"].value.tolist() == [75.0, 80.0, 110.0, 20.0, 30.0, 40.0]
     assert set(scoped["samples"].metric) == {"heart_rate", "steps"}
     assert scoped["insights"]["report_stats"]["Valid records"].sum() == 6
-    evidence_table = scoped["sections"][0]["tables"][0][1]
+    evidence_section = next(
+        section
+        for section in scoped["sections"]
+        if section["title"] == "Evidence overview"
+    )
+    evidence_table = evidence_section["tables"][0][1]
     assert evidence_table["Valid records"].sum() == 6
     assert "user-designated participant ID P-1" in scoped["html"]
     assert "report label only; not matched against evidence" in scoped["html"]
@@ -483,7 +640,12 @@ def test_scoped_window_with_data_outside_shows_no_records_label(tmp_path):
         "2025-01-01 08:00:00",
         "2025-01-01 09:00:00",
     )
-    evidence_table = scoped["sections"][0]["tables"][0][1]
+    evidence_section = next(
+        section
+        for section in scoped["sections"]
+        if section["title"] == "Evidence overview"
+    )
+    evidence_table = evidence_section["tables"][0][1]
     assert evidence_table.iloc[0]["Available timestamp range"].startswith(
         "No records in this window"
     )
@@ -514,6 +676,7 @@ def test_steps_only_report_contains_step_analyses_only(tmp_path):
     assert "report_metric_steps" in insights["report_figures"]
     assert "report_hr_timeline" not in insights["report_figures"]
     assert [section["title"] for section in sections] == [
+        "Chain of custody",
         "Evidence overview",
         "Visual analysis",
         "Notable observations",
@@ -541,6 +704,7 @@ def test_combined_metrics_are_separate_and_have_no_unsupported_correlation(tmp_p
         "report_metric_steps",
     ]
     assert [section["title"] for section in sections] == [
+        "Chain of custody",
         "Evidence overview",
         "Visual analysis",
         "Notable observations",
@@ -561,7 +725,8 @@ def test_unsupported_and_empty_inputs_report_status_without_empty_analysis(tmp_p
         assert "Visual analysis" not in html
         assert "Human behaviour" not in html
         assert "Recovered metrics" not in html
-        assert sections[0]["title"] == "Evidence overview"
+        assert sections[0]["title"] == "Chain of custody"
+        assert sections[1]["title"] == "Evidence overview"
         assert sections[-1]["title"] == "Data quality and limitations"
 
 
@@ -647,6 +812,7 @@ def test_single_sample_metric_gets_a_graph_with_descriptive_facts(tmp_path):
     visual = next(section for section in sections if section["title"] == "Visual analysis")
     assert len(visual["figures"]) == 1
     assert [section["title"] for section in sections] == [
+        "Chain of custody",
         "Evidence overview",
         "Visual analysis",
         "Notable observations",

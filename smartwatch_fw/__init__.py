@@ -22,6 +22,18 @@ from .custody import (
 )
 
 VERSION = "0.4.0"
+_ACQUISITION_METHODS = {
+    "adb_host",
+    "adb_pull",
+    "adb_shell",
+    "bugreport",
+    "device_context",
+    "device_listing",
+    "ios_backup",
+    "ios_health_export",
+    "manual_upload",
+    "user_export",
+}
 
 
 class EvidenceIntegrityError(ValueError):
@@ -87,6 +99,9 @@ class Case:
                 "path": str(Path(path).resolve()),
                 "stored_path": details.get("stored_path"),
                 "surface": details.get("surface", "other"),
+                "acquisition_method": details.get(
+                    "acquisition_method", "manual_upload"
+                ),
                 "bytes": details.get("bytes", details.get("size", 0)),
                 "sha256": digest,
             }
@@ -169,9 +184,18 @@ class Case:
             status = "UNCHANGED"
         return {"result": status, "checked": len(results)}
 
-    def add_evidence(self, path: str | Path, surface: str = "other",
-                     derived_from: str | None = None) -> dict[str, Any]:
+    def add_evidence(
+        self,
+        path: str | Path,
+        surface: str = "other",
+        derived_from: str | None = None,
+        acquisition_method: str = "manual_upload",
+    ) -> dict[str, Any]:
         """Register evidence and preserve a read-only content-addressed copy."""
+        if acquisition_method not in _ACQUISITION_METHODS:
+            raise ValueError(
+                f"Unsupported evidence acquisition method: {acquisition_method}."
+            )
         p = Path(path)
         if not p.is_file():
             self.log(
@@ -259,6 +283,7 @@ class Case:
             "path": resolved,
             "stored_path": str(stored_path.resolve()),
             "surface": str(surface or "other"),
+            "acquisition_method": acquisition_method,
             "bytes": size,
             "sha256": digest,
         }
@@ -274,6 +299,7 @@ class Case:
             source_path=resolved,
             stored_path=str(stored_path.resolve()),
             surface=item["surface"],
+            acquisition_method=item["acquisition_method"],
             bytes=size,
             sha256=digest,
             derived_from=item.get("derived_from"),
